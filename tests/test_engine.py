@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import app.engine as eng
+import app.beats as beats
 from app.engine import Engine, analyze, waveform, xf_gains, SKIP_MIN, SKIP_MAX
 
 RATE = 48000
@@ -66,6 +67,24 @@ def make_wav(path, f0, amp=0.5, off=2.0, dur=12.0, sr=RATE):
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
         w.writeframes((s * 32000).astype(np.int16).tobytes())
+
+
+def make_clicks(path, bpm=120.0, dur=20.0, sr=RATE):
+    """WAV de clics 4/4 (kick 70 Hz amorti) : grille de beats détectable analytiquement."""
+    n = int(dur * sr)
+    s = np.zeros(n, np.float32)
+    t = np.arange(int(0.06 * sr)) / sr
+    hit = (0.7 * np.sin(2 * np.pi * 70 * t) * np.exp(-t * 55)).astype(np.float32)
+    P, k = 60.0 / bpm, 0
+    while k * P < dur - 0.06:
+        i = int(round(k * P * sr))
+        amp = 1.0 if k % 4 == 0 else 0.65
+        m = min(len(hit), n - i)
+        s[i:i + m] += amp * hit[:m]
+        k += 1
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+        w.writeframes((np.clip(s, -1, 1) * 32000).astype(np.int16).tobytes())
 
 
 def stream(dummy):
@@ -582,8 +601,8 @@ def test_file_videe_pendant_fade_n_enchaine_pas(tmp_path):
 
 
 def test_suivante_reordonnee_ne_se_rejoue_pas(tmp_path):
-    """Suivante préchargée déplacée dans la file (réordonnancement UI) : elle joue une
-    fois et sort de la file — avant, elle restait dans `next` et repassait ensuite."""
+    """Suivante préchargée déplacée dans la file (réordonnancement UI) : c joue d'abord,
+    puis b une seule fois. Avant, b (préchargée) jouait quand même en premier."""
     a = tmp_path / "a.wav"; make_wav(a, F_A, dur=12.0)
     b = tmp_path / "b.wav"; make_wav(b, F_B, dur=12.0)
     c = tmp_path / "c.wav"; make_wav(c, 50.0, dur=12.0)
@@ -592,8 +611,12 @@ def test_suivante_reordonnee_ne_se_rejoue_pas(tmp_path):
     e.set_queue([str(a), str(b)]); e.play_toggle()
     assert wait_for(lambda: e._nxt is not None and e._nxt.path == str(b), 10.0), evs
     e.set_queue([str(c), str(b)])                 # b (préchargée) passe en 2e position
-    assert wait_for(lambda: e.status()["path"] == str(b), 10.0), e.status()
-    assert e.status()["next"] == [str(c)]         # jouée = retirée de la file, pas rejouée
+    assert wait_for(lambda: e.status()["path"] == str(c), 20.0), e.status()
+    assert wait_for(lambda: e.status()["path"] == str(b), 20.0), e.status()
+    assert e.status()["next"] == []               # jouée = retirée de la file, pas rejouée
+    started = [d["path"] for d in names(evs, "track_started")]
+    assert started.count(str(b)) == 1             # b ne rejoue pas après c
+    assert started.index(str(c)) < started.index(str(b))
 
 
 def test_set_position_pendant_fade_replanifie(tmp_path):
@@ -659,6 +682,9 @@ def fake_engine(tmp_path, cur, nxt, fade):
     e._empty_fired = False
     e._preview_path = None
     e._out_dead = False
+    e._beat_sync = True
+    e._fade_at = None
+    e._sync = None
     evs = []
     e.events = lambda n, d: evs.append((n, dict(d)))
     return e, evs
@@ -699,3 +725,87 @@ def test_piste_corrompue_pendant_fade_ne_bloque_pas(tmp_path):
 
     e._render()                                           # le skip repart en fade kill
     assert e._fade is not None and e._fade[2] is True
+
+
+# ---------------- sync beats (v1.2) ----------------
+
+def prewarm(*paths, tmp_path):
+    """Cache beats chaud (cas réel : grilles déjà analysées par une passe précédente)."""
+    for p in paths:
+        beats.analyze_beats(str(p), data_dir=str(tmp_path))
+
+
+def _sync_track(e, path):
+    """Piste de l'entrante en cours d'ouverture ou promue."""
+    if e._nxt is not None and e._nxt.path == str(path):
+        return e._nxt
+    return e._cur if e._cur is not None and e._cur.path == str(path) else None
+
+
+def test_beat_sync_plan_120_128(tmp_path):
+    """Sortante 120 BPM, entrante 128 : plan DSP -> entrante étirée 120/128 ≈ 0,9375,
+    start sur un beat entrant, fondu démarré sur un beat sortant, état exposé."""
+    a = tmp_path / "a.wav"; make_clicks(a, 120.0)
+    b = tmp_path / "b.wav"; make_clicks(b, 128.0)
+    prewarm(a, b, tmp_path=tmp_path)
+    e, dummy, evs = engine_with(tmp_path, pace=0.003)
+    assert e.status()["beat_sync"] is True and e.status()["sync"] is None
+    e.set_crossfade(2.0)
+    e.set_queue([str(a), str(b)]); e.play_toggle()
+    assert wait_for(lambda: _sync_track(e, b) is not None
+                    and _sync_track(e, b).start is not None, 10.0), evs
+    st = e.status()
+    assert st["sync"] is not None and set(st["sync"]) == {
+        "path", "fade_start", "atempo", "bpm_out", "bpm_in"}
+    assert st["sync"]["path"] == str(b)
+    assert st["sync"]["atempo"] == pytest.approx(120.0 / 128.0, abs=2e-3)
+    assert st["sync"]["bpm_out"] == pytest.approx(120.0, abs=1.5)
+    assert st["sync"]["bpm_in"] == pytest.approx(128.0, abs=1.5)
+    tr = _sync_track(e, b)
+    assert tr.atempo == pytest.approx(0.9375, abs=2e-3)
+    info = beats.cached(str(b))
+    assert min(abs(tr.start - x) for x in info["beats"]) < 1e-3   # démarre sur un beat
+    assert wait_for(lambda: e._fade is not None and e._fade[3], 10.0), evs
+    assert abs(e._fade[0] - st["sync"]["fade_start"]) < 0.05      # fade calé sur le beat
+    assert e._fade[1] == pytest.approx(2.0, abs=1e-6)
+    assert wait_for(lambda: e.status()["path"] == str(b), 10.0), e.status()
+    assert e._cur.atempo == pytest.approx(0.9375, abs=2e-3)       # étirement conservé
+    assert e.status()["sync"]["atempo"] == pytest.approx(0.9375, abs=2e-3)
+
+
+def test_beat_sync_off_atempo_natif(tmp_path):
+    e, dummy, evs = engine_with(tmp_path, pace=0.003)
+    a = tmp_path / "a.wav"; make_clicks(a, 120.0)
+    b = tmp_path / "b.wav"; make_clicks(b, 128.0)
+    prewarm(a, b, tmp_path=tmp_path)
+    e.set_beat_sync(False)
+    assert e.status()["beat_sync"] is False
+    e.set_crossfade(2.0)
+    e.set_queue([str(a), str(b)]); e.play_toggle()
+    assert wait_for(lambda: _sync_track(e, b) is not None, 10.0), evs
+    assert _sync_track(e, b).atempo == 1.0
+    assert e.status()["sync"] is None
+    assert wait_for(lambda: e.status()["path"] == str(b), 10.0), e.status()
+    assert e._cur.atempo == 1.0 and e.status()["sync"] is None
+
+
+def test_skip_et_audition_sans_sync(tmp_path):
+    """Skip et audition n'appliquent jamais de plan (grilles pourtant en cache)."""
+    a = tmp_path / "a.wav"; make_clicks(a, 120.0)
+    b = tmp_path / "b.wav"; make_clicks(b, 128.0)
+    c = tmp_path / "c.wav"; make_clicks(c, 140.0)
+    prewarm(a, b, c, tmp_path=tmp_path)
+    e, dummy, evs = engine_with(tmp_path, pace=0.003)
+    e.set_crossfade(2.0)
+    e.set_queue([str(a), str(b)]); e.play_toggle()
+    assert wait_for(lambda: len(names(evs, "track_started")) == 1, 10.0), evs
+    e.skip()                                              # hors plan : ouverture sèche
+    assert wait_for(lambda: _sync_track(e, b) is not None, 10.0), evs
+    assert e.status()["sync"] is None and _sync_track(e, b).atempo == 1.0
+    assert wait_for(lambda: e.status()["path"] == str(b), 10.0), e.status()
+    assert e._cur.atempo == 1.0 and e.status()["sync"] is None
+    e.preview(str(c))                                     # audition seule, sans plan
+    assert wait_for(lambda: _sync_track(e, c) is not None, 10.0), evs
+    assert e.status()["sync"] is None and _sync_track(e, c).atempo == 1.0
+    assert wait_for(lambda: e.status()["path"] == str(c), 10.0), e.status()
+    assert e._cur.atempo == 1.0 and e.status()["sync"] is None

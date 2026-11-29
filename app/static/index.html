@@ -26,6 +26,7 @@
       <div class="np-head">
         <span id="np-label" class="np-label">EN DIRECT</span>
         <span class="np-badge fade" id="np-fade" hidden>FADE</span>
+        <span class="np-badge sync" id="np-sync" hidden>SYNC</span>
         <span class="np-badge ducking" id="np-duck" hidden>DUCKING</span>
         <span class="np-badge listen" id="preview-badge" hidden title="Écoute en cours — la file d'attente est suspendue">ÉCOUTE</span>
       </div>
@@ -87,6 +88,9 @@
         </select>
         <button type="button" class="info" aria-describedby="tip-curve" aria-label="Aide : courbe de crossfade">ⓘ<span class="info-tip" id="tip-curve" role="tooltip">Égal-puissance : idéal entre deux morceaux différents. Linéaire : transition douce. Douce : départ/arrivée progressifs. Coupe : fondu très court (0,35 s).</span></button>
       </div>
+
+      <button id="btn-sync" type="button" class="ctl-btn sync-btn" aria-pressed="true"
+        title="Beat sync : cale les transitions sur le tempo (BPM). Clic pour désactiver.">BEAT SYNC</button>
     </div>
   </section>
 
@@ -99,13 +103,20 @@
           <span id="queue-stats" class="ch-stats"></span>
         </div>
         <div class="auto-ctl">
+          <select id="auto-mode" aria-label="Source de l'auto-file"
+            title="Morceaux que l'auto-file peut choisir : Tous / Dossiers (auto-refill du dossier) / Sélection (fichiers activés)">
+            <option value="all">Tous</option>
+            <option value="folders">Dossiers</option>
+            <option value="files">Sélection</option>
+          </select>
           <button id="btn-auto" type="button" class="auto-btn" aria-pressed="false"
             title="Auto-file : remplit la file automatiquement au fil de la soirée (évite les répétitions d'artiste, les morceaux récents et les doublons)">AUTO</button>
+          <span id="auto-eligible" class="auto-eligible" title="Morceaux éligibles pour l'auto-file"></span>
           <button id="btn-fill" type="button" class="auto-btn"
             title="Remplir : ajoute 10 morceaux choisis dans la banque (évite les répétitions d'artiste, les morceaux récents et les doublons)">Remplir</button>
           <button id="btn-clear" type="button" class="auto-btn clear-btn"
             title="Vider la file d'attente (deux clics : le second confirme)">Vider</button>
-          <button type="button" class="info" aria-describedby="tip-auto" aria-label="Aide : remplissage automatique">ⓘ<span class="info-tip below" id="tip-auto" role="tooltip">Remplit la file automatiquement quand elle descend sous le seuil. Évite doublons, artistes rapprochés et morceaux récents.</span></button>
+          <button type="button" class="info" aria-describedby="tip-auto" aria-label="Aide : remplissage automatique">ⓘ<span class="info-tip below" id="tip-auto" role="tooltip">Remplit la file automatiquement quand elle descend sous le seuil. Évite doublons, artistes rapprochés et morceaux récents. Le mode Tous / Dossiers / Sélection limite les morceaux éligibles.</span></button>
         </div>
       </div>
       <ol id="queue" class="list" aria-label="Prochains morceaux"></ol>
@@ -119,6 +130,11 @@
             title="Supprime les fichiers importés et téléchargés (dossier downloads/). Votre dossier musique personnel n'est jamais modifié.">Vider imports</button>
           <button type="button" class="info" aria-describedby="tip-bank" aria-label="Aide : vider les imports">ⓘ<span class="info-tip below" id="tip-bank" role="tooltip">Supprime les imports et téléchargements de Seamless (dossier downloads/). Votre dossier musique personnel n'est jamais touché.</span></button>
         </div>
+      </div>
+      <div id="folders" class="folders" hidden aria-label="Dossiers virtuels">
+        <div id="folder-chips" class="folder-chips" role="tablist" aria-label="Filtrer la banque par dossier"></div>
+        <button id="btn-folder-add" type="button" class="folder-add"
+          title="Créer un dossier virtuel (les fichiers ne sont jamais déplacés)">＋ Dossier</button>
       </div>
       <div class="bank-top">
         <div class="bank-l1">
@@ -150,6 +166,20 @@
     <div class="modal-btns">
       <button id="btn-restore-yes" type="button">Reprendre</button>
       <button id="btn-restore-no" type="button">Nouvelle soirée</button>
+    </div>
+  </div>
+</div>
+
+<div id="folder-modal" class="modal-wrap" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-modal-title" aria-describedby="folder-modal-sub">
+    <h3 id="folder-modal-title">Nouveau dossier</h3>
+    <p id="folder-modal-sub" class="muted"></p>
+    <input id="folder-name" type="text" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Nom du dossier">
+    <select id="folder-select" aria-label="Choisir un dossier" hidden></select>
+    <p id="folder-modal-err" class="modal-err" hidden></p>
+    <div class="modal-btns">
+      <button id="btn-folder-ok" type="button">Créer</button>
+      <button id="btn-folder-cancel" type="button">Annuler</button>
     </div>
   </div>
 </div>

@@ -23,7 +23,11 @@ const App = (() => {
     'btn-auto', 'btn-fill', 'queue-stats', 'np-next', 'btn-clear',
     'tip-auto', 'tip-curve', 'tip-duck', 'tip-bank',
     'deck', 'np-label', 'preview-notice', 'btn-back-queue', 'xf-curve',
-    'btn-bank-clear', 'btn-quit', 'shutdown', 'btn-reload']
+    'btn-bank-clear', 'btn-quit', 'shutdown', 'btn-reload',
+    'btn-sync', 'np-sync', 'auto-mode', 'auto-eligible',
+    'folders', 'folder-chips', 'btn-folder-add', 'folder-modal', 'folder-modal-title',
+    'folder-modal-sub', 'folder-name', 'folder-select', 'folder-modal-err',
+    'btn-folder-ok', 'btn-folder-cancel']
     .filter((id) => !$(id)); // ⚠ $() sans argument = getElementById(undefined) → tout "manquant" → IIFE morte
   if (missing.length) {
     const all = [...document.querySelectorAll('[id]')];
@@ -61,17 +65,30 @@ const App = (() => {
   const isDownload = (t) => /download/i.test(String(t && t.source)) ||
     String((t && t.path) || '').includes('/downloads/');
   const baseName = (p) => String(p || '').split(/[\\/]/).pop();
+  /* Écart de tempo d'une transition, en % : accepte {stretch}, {diff} ou {atempo}. */
+  function gapPct(o) {
+    if (!o) return '—';
+    let g = o.stretch != null ? Number(o.stretch)
+      : o.diff != null ? Number(o.diff)
+        : o.atempo != null ? Number(o.atempo) - 1 : NaN;
+    if (!Number.isFinite(g)) return '—';
+    g = Math.abs(g);
+    if (g <= 1) g *= 100;
+    return g.toFixed(1).replace('.', ',');
+  }
 
   /* ---------- État global ---------- */
-  let S = { playing: null, view: null, queue: [], bank: [], downloading: [], settings: {}, preview: null };
+  let S = { playing: null, view: null, queue: [], bank: [], downloading: [], settings: {}, preview: null,
+    folders: [], auto_eligible: null };
   let dead = false;                // serveur arrêté (POST /api/quit) : plus aucun réseau
-  let lastUiSig = '', lastBankSig = '', lastQSig = '';
+  let lastUiSig = '', lastBankSig = '', lastQSig = '', lastFoldersSig = '';
   let failStreak = 0;
   const waveCache = new Map();     // path -> list[float] | [] (échec)
   let wavePath = '';
   let drag = null;                 // { path, from: 'queue'|'bank' }
   let query = '';
-  let volTouch = 0, xfTouch = 0, curveTouch = 0;
+  let folderSel = '';              // filtre dossier local ('' = Tous) — ne touche pas la recherche
+  let volTouch = 0, xfTouch = 0, curveTouch = 0, modeTouch = 0;
   let volT = 0, xfT = 0, refreshT = 0;
   let restoreDecided = false;
   let restoreFocus = null;         // élément focalisé avant la modale (rendu après décision)
@@ -80,8 +97,10 @@ const App = (() => {
   let lastNpPath = '';
   let posAt = 0;                   // instant du dernier pos serveur (extrapolation lissée)
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const autoQueue = () => Object.assign({ enabled: false, min: 3, fill: 10 }, S.settings && S.settings.auto_queue);
+  const autoQueue = () => Object.assign({ enabled: false, min: 3, fill: 10, mode: 'all' }, S.settings && S.settings.auto_queue);
   const inQueue = (p) => S.queue.some((r) => r.path === p);
+  const MODE_LABELS = { all: 'Tous', folders: 'Dossiers', files: 'Sélection' };
+  const beatSync = () => !(S.settings && S.settings.beat_sync === false);   // défaut moteur : activé
 
   const queueList = $('queue'), bankList = $('bank'), jobsBox = $('jobs'), toastsBox = $('toasts');
   const menu = $('menu'), modal = $('modal-wrap');
@@ -96,8 +115,8 @@ const App = (() => {
         body: JSON.stringify(body),
       };
       const r = await fetch(path, opt);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = r.status === 204 ? null : await r.json().catch(() => null);
+      if (!r.ok) throw new Error((d && d.error) || 'HTTP ' + r.status); // message serveur lisible
       if (d && d.error) { // refus serveur (ex. file vide) : VISIBLE, jamais un silence trompeur
         toast(d.error === 'empty' ? 'File vide — ajoute des morceaux depuis la banque' : String(d.error), 'warn');
         return null;
@@ -156,6 +175,8 @@ const App = (() => {
       settings: s.settings || {},
       preview: (s.preview && s.preview.path) ? s.preview : null,
       restore_offer: s.restore_offer || null,
+      folders: Array.isArray(s.folders) ? s.folders : [],
+      auto_eligible: typeof s.auto_eligible === 'number' ? s.auto_eligible : null,
     };
     /* Vue d'affichage du deck. Pendant un crossfade naturel, `playing` décrit encore le
        SORTANT alors que l'entrant joue déjà : le deck doit montrer l'entrant (titre, temps,
@@ -177,6 +198,11 @@ const App = (() => {
       renderBank();
       renderBankClear();
     }
+    const fSig = JSON.stringify(S.folders);
+    if (fSig !== lastFoldersSig) {
+      lastFoldersSig = fSig;
+      renderFolders();      // réinitialise le filtre si le dossier actif a disparu
+    }
     const uiSig = JSON.stringify([S.queue, S.downloading, !!autoQueue().enabled,
       S.preview ? S.preview.path : '']);   // audition : la file rendue change d'état
     if (uiSig !== lastUiSig) {
@@ -195,10 +221,13 @@ const App = (() => {
       $('xf').value = Math.max(2, Math.min(16, st.crossfade));
     if (t - curveTouch > 1500 && document.activeElement !== $('xf-curve'))
       setCurveSelect(st.crossfade_curve);   // jamais écrasé pendant que l'utilisateur choisit
+    if (t - modeTouch > 1500 && document.activeElement !== $('auto-mode'))
+      setAutoMode(autoQueue().mode);
 
     $('vol-val').textContent = $('vol').value + '%';
     $('xf-val').textContent = Number($('xf').value).toFixed(1) + ' s';
     $('btn-duck').classList.toggle('on', !!st.ducking);
+    renderSync();
     renderAuto();
 
     // switch icône PLAY/PAUSE : playing = objet non nul (bool interne si fourni)
@@ -251,6 +280,16 @@ const App = (() => {
     li.setAttribute('aria-label', 'File ' + (i + 1) + ' : ' + (t.title || t.path));
 
     li.append(el('span', 'q-num', String(i + 1)), titleBlock(t), el('span', 't-dur', fmt(t.dur)));
+    if (Number(t.bpm) > 0) {
+      const bpm = el('span', 'badge-bpm', Math.round(Number(t.bpm)) + ' BPM');
+      bpm.title = 'Tempo détecté : ' + (Math.round(Number(t.bpm) * 10) / 10) + ' BPM';
+      li.insertBefore(bpm, li.lastChild);       // avant la durée
+    }
+    if (t.sync && t.sync.ok) {
+      const sy = el('span', 'badge-sync', 'SYNC');
+      sy.title = 'Transition calée sur le tempo : écart ' + gapPct(t.sync) + ' %';
+      li.insertBefore(sy, li.lastChild);        // avant la durée
+    }
     li.appendChild(rowMenuBtn(t, 'queue'));
 
     const x = el('button', 'row-btn x', '✕');
@@ -295,6 +334,24 @@ const App = (() => {
       const b = el('span', 'badge-src', '🌐');
       b.title = 'Téléchargé (downloads/)';
       li.appendChild(b);
+    }
+    if (t.folder_name && (t.folder || 'general') !== 'general') {
+      const fb = el('span', 'badge-folder', t.folder_name);
+      fb.title = 'Dossier : ' + t.folder_name;
+      li.appendChild(fb);
+    }
+    if (t.autofill === true) {
+      const ab = el('span', 'badge-auto', 'AUTO');
+      ab.title = 'Auto-refill : activé pour ce morceau';
+      li.appendChild(ab);
+    } else if (t.autofill === false) {
+      const ob = el('span', 'badge-auto-off', 'OFF');
+      ob.title = 'Auto-refill : désactivé pour ce morceau';
+      li.appendChild(ob);
+    }
+    if (t.eligible === false) {
+      li.classList.add('ineligible');
+      li.title = (li.title ? li.title + ' · ' : '') + 'Exclu de l\'auto-file par les réglages';
     }
     li.append(el('span', 't-dur', fmt(t.dur)));
     if (queueSet.has(t.path)) {          // déjà en file : repère discret, pas de re-render dédié
@@ -388,16 +445,279 @@ const App = (() => {
   function renderBank() {
     bankList.textContent = '';
     const q = query.toLowerCase();
-    const list = S.bank.filter((t) =>
-      !q || String(t.title || '').toLowerCase().includes(q) || String(t.artist || '').toLowerCase().includes(q));
+    const list = S.bank.filter((t) => {
+      if (folderSel && (t.folder || 'general') !== folderSel) return false;   // filtre dossier + recherche
+      return !q || String(t.title || '').toLowerCase().includes(q) || String(t.artist || '').toLowerCase().includes(q);
+    });
     if (!list.length) {
       const e = el('li', 'empty-state');
-      e.textContent = S.bank.length ? 'Aucun résultat pour cette recherche.' : 'Banque vide — cliquez « ＋ Importer » ou collez une URL YouTube.';
+      if (!S.bank.length) e.textContent = 'Banque vide — cliquez « ＋ Importer » ou collez une URL YouTube.';
+      else if (q) e.textContent = 'Aucun résultat pour cette recherche.';
+      else e.textContent = 'Aucun morceau dans ce dossier — glissez une rangée de la banque sur son chip.';
       bankList.appendChild(e);
       return;
     }
     list.forEach((t) => bankList.appendChild(bankRow(t)));
   }
+
+  /* ---------- Dossiers virtuels : filtre local, assignation, auto-refill ---------- */
+  const LIB_ERR = 'Dossiers indisponibles (serveur à mettre à jour)';
+
+  /* Toute réponse /api/library porte la liste fraîche des dossiers : applique-la
+     directement, le poll suivant confirmera (aucune attente d'un tick). */
+  function libBody(body) {
+    return api('/api/library', body).then((d) => {
+      if (d && Array.isArray(d.folders)) S.folders = d.folders;
+      return d;
+    });
+  }
+  function lib(body) {
+    return libBody(body).catch((e) => {
+      toast(e && e.message && !/^HTTP \d+$/.test(e.message) ? e.message : LIB_ERR, 'warn');
+      return null;
+    });
+  }
+
+  function setFolderAutofill(f, on) {
+    lib({ action: 'folder_autofill', id: f.id, enabled: on }).then((d) => {
+      if (!d) return;
+      toast('Auto-refill ' + (on ? 'activé' : 'désactivé') + ' : ' + f.name);
+      renderFolders();
+      refresh();
+    });
+  }
+
+  function assignToFolder(path, fid, name) {
+    lib({ action: 'assign', paths: [path], folder: fid }).then((d) => {
+      if (!d) return;
+      toast('Rangé dans ' + (name || 'le dossier'));
+      refresh();
+    });
+  }
+
+  function folderChip(f) {
+    const id = f.id || '';
+    const on = folderSel === id;
+    const wrap = el('div', 'chip-wrap' + (on ? ' on' : ''));
+    const chip = el('button', 'chip');
+    chip.type = 'button';
+    chip.setAttribute('role', 'tab');
+    chip.setAttribute('aria-selected', String(on));
+    chip.title = id ? 'Filtrer la banque : ' + f.name : 'Tous les morceaux';
+    const nm = el('span', 'chip-name', f.name || (id || 'Tous'));
+    if (id) nm.title = f.name;
+    chip.append(nm, el('span', 'chip-count', String(Number(f.count) || 0)));
+    chip.addEventListener('click', () => {
+      if (folderSel === id) return;
+      folderSel = id;
+      renderFolders();
+      renderBank();
+    });
+    wrap.appendChild(chip);
+    if (!id) return wrap;                   // chip « Tous » : ni menu ni auto
+
+    const auto = el('button', 'chip-auto' + (f.autofill ? ' on' : ''), f.autofill ? '●' : '○');
+    auto.type = 'button';
+    auto.title = 'Auto-refill du dossier : ' + (f.autofill ? 'activé' : 'désactivé') + ' — clic pour basculer';
+    auto.setAttribute('aria-label', auto.title);
+    auto.addEventListener('click', (e) => { e.stopPropagation(); setFolderAutofill(f, !f.autofill); });
+    auto.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const more = el('button', 'chip-more', '⋮');
+    more.type = 'button';
+    more.title = 'Menu du dossier';
+    more.setAttribute('aria-label', 'Menu du dossier ' + f.name);
+    more.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const r = more.getBoundingClientRect();
+      openFolderMenu(f, r.right, r.bottom + 2);
+    });
+    more.addEventListener('pointerdown', (e) => e.stopPropagation());
+    wrap.append(auto, more);
+    wrap.addEventListener('contextmenu', (e) => { e.preventDefault(); openFolderMenu(f, e.clientX, e.clientY); });
+
+    // Drop d'une rangée de la banque sur le chip = assigner au dossier
+    wrap.addEventListener('dragover', (e) => {
+      if (!drag || drag.from !== 'bank') return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      wrap.classList.add('drop-chip');
+    });
+    wrap.addEventListener('dragleave', () => wrap.classList.remove('drop-chip'));
+    wrap.addEventListener('drop', (e) => {
+      if (!drag || drag.from !== 'bank') return;
+      e.preventDefault();
+      e.stopPropagation();
+      wrap.classList.remove('drop-chip');
+      const p = drag.path;
+      drag = null;
+      assignToFolder(p, id, f.name);
+    });
+    return wrap;
+  }
+
+  function renderFolders() {
+    const fs = S.folders || [];
+    $('folders').hidden = !fs.length;        // serveur v1.1 : barre absente, rien ne casse
+    if (!fs.length) { folderSel = ''; return; }
+    if (folderSel && !fs.some((f) => f.id === folderSel)) {
+      folderSel = '';                        // dossier supprimé/renommé ailleurs
+      renderBank();
+    }
+    const chips = $('folder-chips');
+    chips.textContent = '';
+    chips.appendChild(folderChip({ id: '', name: 'Tous', count: S.bank.length }));
+    fs.forEach((f) => chips.appendChild(folderChip(f)));
+  }
+
+  function setTrackAutofill(t, value) {
+    lib({ action: 'track_autofill', paths: [t.path], value }).then((d) => {
+      if (!d) return;
+      const what = value === null ? 'hérite du dossier' : value ? 'activé' : 'désactivé';
+      toast('Auto-refill ' + what + ' : ' + (t.title || baseName(t.path)));
+      refresh();
+    });
+  }
+
+  function deleteFolder(f) {
+    lib({ action: 'delete_folder', id: f.id }).then((d) => {
+      if (!d) return;
+      if (folderSel === f.id) folderSel = '';
+      toast('Dossier supprimé : ' + f.name + ' — morceaux rangés dans Général');
+      renderFolders();
+      renderBank();
+      refresh();
+    });
+  }
+
+  /* ---------- Menu d'un dossier (⋮ du chip, clic droit) ---------- */
+  function openFolderMenu(f, x, y) {
+    if (!f || !f.id) return;                       // chip « Tous » : pas de menu
+    closeMenu();
+    menu.textContent = '';
+    const mk = (label, act, cls) => {
+      const b = el('button', 'menu-item' + (cls ? ' ' + cls : ''), label);
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', () => { closeMenu(); act(); });
+      menu.appendChild(b);
+    };
+    mk('Renommer le dossier', () => openFolderModal({ action: 'rename', folder: f }));
+    mk((f.autofill ? 'Désactiver' : 'Activer') + ' l\'auto-refill', () => setFolderAutofill(f, !f.autofill));
+    if (f.id !== 'general') {                      // général : renommable, indestructible
+      let armed = false;
+      const del = el('button', 'menu-item danger', 'Supprimer le dossier');
+      del.type = 'button';
+      del.setAttribute('role', 'menuitem');
+      del.addEventListener('click', () => {
+        if (!armed) {                              // 1er clic : arme, le menu reste ouvert
+          armed = true;
+          del.textContent = 'Confirmer la suppression';
+          del.classList.add('armed');
+          return;
+        }
+        closeMenu();
+        deleteFolder(f);
+      });
+      menu.appendChild(del);
+    }
+    placeMenu(x, y);
+  }
+
+  /* ---------- Modale dossier : créer / renommer / ranger une rangée ---------- */
+  let folderCtx = null, folderFocus = null;
+
+  function setFolderErr(msg) {
+    const e = $('folder-modal-err');
+    e.textContent = msg || '';
+    e.hidden = !msg;
+  }
+
+  function openFolderModal(ctx) {
+    folderCtx = ctx || { action: 'create' };
+    const isSelect = folderCtx.action === 'select';
+    setFolderErr('');
+    const nameIn = $('folder-name'), sel = $('folder-select');
+    nameIn.hidden = isSelect;
+    sel.hidden = !isSelect;
+    nameIn.value = folderCtx.action === 'rename' ? (folderCtx.folder.name || '') : '';
+    if (isSelect) {
+      const cur = (folderCtx.track && folderCtx.track.folder) || 'general';
+      sel.textContent = '';
+      (S.folders.length ? S.folders : [{ id: 'general', name: 'Général' }]).forEach((f) => {
+        const o = el('option', '', f.name || f.id);
+        o.value = f.id;
+        if (f.id === cur) o.selected = true;
+        sel.appendChild(o);
+      });
+    }
+    $('folder-modal-title').textContent = isSelect ? 'Ranger dans un dossier'
+      : folderCtx.action === 'rename' ? 'Renommer le dossier' : 'Nouveau dossier';
+    $('folder-modal-sub').textContent = isSelect
+      ? 'Dossier virtuel : aucun fichier n\'est déplacé sur le disque.'
+      : folderCtx.action === 'rename'
+        ? 'Les morceaux restent dans le dossier, seul son nom change.'
+        : 'Dossier virtuel : aucun fichier n\'est déplacé sur le disque.';
+    $('btn-folder-ok').textContent = isSelect ? 'Ranger'
+      : folderCtx.action === 'rename' ? 'Renommer' : 'Créer';
+    folderFocus = document.activeElement;
+    $('folder-modal').hidden = false;
+    (isSelect ? sel : nameIn).focus();
+    if (!isSelect) nameIn.select();
+  }
+
+  function closeFolderModal() {
+    $('folder-modal').hidden = true;
+    folderCtx = null;
+    setFolderErr('');
+    if (folderFocus && folderFocus !== document.body && folderFocus.isConnected) folderFocus.focus();
+    folderFocus = null;
+  }
+
+  async function submitFolderModal() {
+    const ctx = folderCtx;
+    if (!ctx) return;
+    const okBtn = $('btn-folder-ok');
+    let body, done;
+    if (ctx.action === 'select') {
+      const fid = $('folder-select').value;
+      if (!fid) { setFolderErr('Aucun dossier disponible'); return; }
+      const name = (S.folders.find((f) => f.id === fid) || {}).name || fid;
+      body = { action: 'assign', paths: [ctx.track.path], folder: fid };
+      done = 'Rangé dans ' + name;
+    } else {
+      const name = $('folder-name').value.trim();
+      if (!name) { setFolderErr('Nom requis'); $('folder-name').focus(); return; }
+      if (name.length > 40) { setFolderErr('40 caractères maximum'); $('folder-name').focus(); return; }
+      body = ctx.action === 'rename'
+        ? { action: 'rename_folder', id: ctx.folder.id, name }
+        : { action: 'create_folder', name };
+      done = ctx.action === 'rename' ? 'Dossier renommé : ' + name : 'Dossier créé : ' + name;
+    }
+    okBtn.disabled = true;
+    try {
+      const d = await api('/api/library', body);
+      if (d && Array.isArray(d.folders)) { S.folders = d.folders; renderFolders(); }
+      toast(done);
+      closeFolderModal();
+      refresh();
+    } catch (e) {
+      setFolderErr((e && e.message) || 'Opération impossible');
+    } finally {
+      okBtn.disabled = false;
+    }
+  }
+
+  $('btn-folder-add').addEventListener('click', () => openFolderModal({ action: 'create' }));
+  $('btn-folder-ok').addEventListener('click', submitFolderModal);
+  $('btn-folder-cancel').addEventListener('click', closeFolderModal);
+  $('folder-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitFolderModal(); }
+  });
+  $('folder-select').addEventListener('change', () => setFolderErr(''));
+  $('folder-modal').addEventListener('click', (e) => {
+    if (e.target === $('folder-modal')) closeFolderModal();   // clic sur le fond
+  });
 
   /* Repère « déjà dans la file » : mise à jour en place (pas de reconstruction de
      la banque quand la file bouge — 954 rangées × ~9 nœuds à chaque tick). */
@@ -451,6 +771,34 @@ const App = (() => {
     b.classList.toggle('on', on);
     b.setAttribute('aria-pressed', String(on));
     $('btn-fill').disabled = !S.bank.length;
+    const n = S.auto_eligible;
+    const e = $('auto-eligible');
+    e.textContent = typeof n === 'number' ? n + ' éligible' + (n > 1 ? 's' : '') : '';
+    e.title = typeof n === 'number'
+      ? n + ' morceau(x) que l\'auto-file peut choisir (mode ' + (MODE_LABELS[autoQueue().mode] || 'Tous') + ')'
+      : 'Morceaux éligibles pour l\'auto-file';
+  }
+
+  /* Select du mode auto : valeur retenue côté serveur (settings.auto_queue.mode). */
+  function setAutoMode(mode) {
+    const sel = $('auto-mode');
+    const v = MODE_LABELS[mode] ? mode : 'all';
+    if (sel.value !== v) sel.value = v;
+  }
+
+  /* Beat sync : bouton + badge SYNC du deck (playing.sync = transition calée). */
+  function renderSync() {
+    const on = beatSync();
+    const b = $('btn-sync');
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+    b.title = on
+      ? 'Beat sync activé : les transitions sont calées sur le tempo. Clic pour désactiver.'
+      : 'Beat sync désactivé : transitions sans calage tempo. Clic pour activer.';
+    const sy = S.playing && S.playing.sync;
+    const badge = $('np-sync');
+    badge.hidden = !sy;
+    if (sy) badge.title = 'Transition calée sur le tempo : écart ' + gapPct(sy) + ' %';
   }
 
   /* ---------- Deck : direct / audition ---------- */
@@ -764,6 +1112,14 @@ const App = (() => {
     if (from === 'bank') {
       mk('Ajouter à la fin de la file', () => appendQueue(t.path));
       mk('Écouter (double-clic)', () => previewTrack(t));
+      mk('Dossier…', () => openFolderModal({ action: 'select', track: t }));
+      const af = t.autofill;
+      mk((af === null ? '✓ ' : '') + 'Auto-refill : hériter du dossier',
+         () => setTrackAutofill(t, null));
+      mk((af === true ? '✓ ' : '') + 'Auto-refill : activer',
+         () => setTrackAutofill(t, true));
+      mk((af === false ? '✓ ' : '') + 'Auto-refill : désactiver',
+         () => setTrackAutofill(t, false));
       if (isDownload(t)) {                 // musique perso : jamais supprimable
         let armed = false;
         const del = el('button', 'menu-item danger', "Supprimer l'import");
@@ -783,6 +1139,9 @@ const App = (() => {
       }
     }
     if (from === 'queue') mk('Retirer de la file', () => removeFromQueue(t.path));
+    placeMenu(x, y);
+  }
+  function placeMenu(x, y) {
     menu.hidden = false;
     menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + 'px';
     menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + 'px';
@@ -1006,6 +1365,30 @@ const App = (() => {
   $('btn-duck').addEventListener('click', actDuck);
   $('btn-auto').addEventListener('click', actAuto);
   $('btn-fill').addEventListener('click', fillQueue);
+  $('btn-sync').addEventListener('click', () => {
+    const v = !beatSync();
+    api('/api/settings', { beat_sync: v })
+      .then((d) => {
+        if (!d) return;
+        S.settings.beat_sync = v;
+        renderSync();
+        toast('Beat sync ' + (v ? 'activé' : 'désactivé'));
+      })
+      .catch(() => toast('Beat sync indisponible (serveur à mettre à jour)', 'warn'));
+  });
+  $('auto-mode').addEventListener('change', () => {
+    const v = $('auto-mode').value;
+    modeTouch = Date.now();
+    api('/api/settings', { auto_queue: { mode: v } })
+      .then((d) => {
+        if (!d) return;
+        S.settings.auto_queue = Object.assign(autoQueue(), d.auto_queue);
+        renderAuto();
+        toast('Auto-file : ' + (MODE_LABELS[v] || v));
+        refresh();
+      })
+      .catch(() => toast('Mode auto indisponible (serveur à mettre à jour)', 'warn'));
+  });
 
   $('vol').addEventListener('input', () => {
     $('vol-val').textContent = $('vol').value + '%';

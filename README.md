@@ -1,4 +1,4 @@
-# Seamless
+# Seamless v1.2
 
 DJ de soirée autonome : il enchaîne les morceaux sans aucun silence, gère la file en direct et baisse le son pour les prises de parole.
 Local-first : tout tourne sur la machine, aucune donnée ne sort — hors téléchargements YouTube explicitement demandés.
@@ -7,18 +7,30 @@ Local-first : tout tourne sur la machine, aucune donnée ne sort — hors télé
 ![Console — pendant un crossfade, la piste entrante est affichée](docs/screenshots/console-transition.png)
 ![Console — audition d'un morceau](docs/screenshots/console-audition.png)
 
-**Sommaire** : [Démarrage rapide](#démarrage-rapide) · [Fonctionnalités](#fonctionnalités) · [Prérequis](#prérequis) · [Installation](#installation-et-lancement) · [Dossier musique](#dossier-musique) · [Utilisation](#utilisation) · [Désinstallation](#désinstallation) · [Architecture](#architecture) · [Tests](#tests) · [Dépannage](#dépannage)
+**Sommaire** : [Nouveautés v1.2](#nouveautés-v12) · [Démarrage rapide](#démarrage-rapide) · [Fonctionnalités](#fonctionnalités) · [Prérequis](#prérequis) · [Installation](#installation-et-lancement) · [Dossier musique](#dossier-musique) · [Utilisation](#utilisation) · [Désinstallation](#désinstallation) · [Architecture](#architecture) · [Tests](#tests) · [Dépannage](#dépannage)
+
+## Nouveautés v1.2
+
+| Ajout | Détail |
+| --- | --- |
+| **Beat sync** | Bouton **BEAT SYNC** (`settings.beat_sync`, actif par défaut) : BPM et grille estimés par enveloppe RMS à 100 Hz (numpy, sans librosa), cache RAM + `data/beats.json` ; la piste entrante est calée avec `atempo` (BPM effectif = BPM × atempo). Repli sur le crossfade classique si le BPM ou la confiance est insuffisant, ou si l'écart dépasse 8 %. |
+| **Dossiers virtuels** | `app/library.py` : regroupements persistés dans `data/library.json`, **aucun fichier déplacé** — la musique reste en lecture seule. |
+| **Auto-refill granulaire** | `auto_queue.mode` = `all` (toute la banque) / `folders` (dossiers avec auto-refill) / `files` (sélection explicite) ; override par fichier (hériter / activer / désactiver), badge **AUTO/OFF**, compteur « N éligibles ». Les pistes corrompues ou absentes sont exclues. |
+| **Pré-analyse de fond** | `app/prep.py` : les 4 prochaines pistes et la piste courante sont analysées en avance dans un thread daemon. |
+| **Installation en 2 commandes** | `./lancer.sh` (ou `.\lancer.ps1`) installe les dépendances Python au premier lancement. Guide : [docs/INSTALLATION.md](docs/INSTALLATION.md). |
+| **Tests** | 127 tests headless (contre 90 en v1.1). |
+
+Rétrocompatibilité : un ancien `state.json` sans `mode` / `beat_sync` reprend en `all` / `True` ; sans `library.json`, tous les morceaux apparaissent dans le dossier « Général ».
 
 ## Démarrage rapide
 
 1. **Récupérer le projet** : bouton **Code → Download ZIP** sur GitHub puis extraire l'archive, ou cloner le dépôt (`git clone`).
-2. **Installer** (une seule fois) :
-   - Linux / macOS : `./setup.sh`
-   - Windows : `powershell -ExecutionPolicy Bypass -File setup.ps1`
-3. **Lancer** :
+2. **Lancer** — les dépendances Python s'installent toutes seules au premier démarrage :
    - Linux / macOS : `./lancer.sh`
    - Windows : `.\lancer.ps1` — ou double-clic sur `lancer.vbs` (aucune console).
-4. L'UI s'ouvre sur <http://127.0.0.1:8092/>. Ajoutez des morceaux (`＋ Importer`, glisser-déposer, ou clic dans la banque), puis `P` pour jouer.
+3. L'UI s'ouvre sur <http://127.0.0.1:8092/>. Ajoutez des morceaux (`＋ Importer`, glisser-déposer, ou clic dans la banque), puis `P` pour jouer.
+
+> `./setup.sh` / `setup.ps1` reste disponible pour forcer l'installation à tout moment. Options : `--with-asr` (sous-titres Whisper, optionnel, ~200 Mo), `--system`, `--doctor`, `--repair`, `--quiet` (`-WithAsr`, `-System`, `-Doctor`, `-Repair`, `-Quiet` sous Windows). Détail : [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
 > Scripts en `Permission denied` après un ZIP (Linux/macOS) : `chmod +x *.sh` — GitHub ne conserve pas le bit exécutable.
 >
@@ -27,7 +39,9 @@ Local-first : tout tourne sur la machine, aucune donnée ne sort — hors télé
 ## Fonctionnalités
 
 - **File d'attente live** : ajout, retrait, réordonnancement, « placer en piste suivante ».
-- **Auto-file** : anti-doublon, espacement d'un même artiste ≥ 3 morceaux, évite l'historique récent (relâché du plus ancien d'abord), variété des dossiers ; re-remplissage automatique sous un seuil réglable.
+- **Auto-file** : anti-doublon, espacement d'un même artiste ≥ 3 morceaux, évite l'historique récent (relâché du plus ancien d'abord), variété des dossiers ; re-remplissage automatique sous un seuil réglable, en mode `all`, `folders` ou `files`.
+- **Beat sync** : cale la piste entrante sur le tempo de la sortante (`atempo`), avec repli automatique sur le crossfade classique quand la mesure n'est pas fiable.
+- **Dossiers virtuels** : classe la banque par ensembles nommés, sans jamais déplacer un fichier sur le disque.
 - **Crossfade 2 à 16 s** avec 4 courbes : linéaire (`out+in=1`), égal-puissance (`out²+in²=1`), douce (smoothstep), coupe (gains linéaires, ≤ 0,35 s).
 - **Ducking** (`Espace`) : baisse du master à 25 % avec une rampe de 100 ms.
 - **Zéro silence** : cues détectés à −35 dBFS, fondu d'entrée/sortie de 220 ms, jamais de coupure sèche.
@@ -50,7 +64,7 @@ Local-first : tout tourne sur la machine, aucune donnée ne sort — hors télé
 
 ## Installation et lancement
 
-Toutes les commandes se lancent **depuis le dossier du projet** (celui qui contient `setup.sh` / `setup.ps1`).
+Toutes les commandes se lancent **depuis le dossier du projet** (celui qui contient `lancer.sh` / `lancer.ps1`).
 L'UI s'ouvre ensuite sur <http://127.0.0.1:8092/>.
 
 Détail par OS, backends audio et dépannage : [docs/PORTABILITE.md](docs/PORTABILITE.md).
@@ -59,26 +73,27 @@ Détail par OS, backends audio et dépannage : [docs/PORTABILITE.md](docs/PORTAB
 
 ```sh
 chmod +x *.sh       # seulement après un téléchargement ZIP
-./setup.sh          # venv + dépendances (une fois)
-./lancer.sh         # démarre en arrière-plan et ouvre l'UI
+./lancer.sh         # installe si besoin, démarre en arrière-plan, ouvre l'UI
 ./stop.sh           # arrêt propre
 ./lancer.sh --fg    # premier plan (debug)
+./lancer.sh --doctor  # diagnostic (dépendances, ffmpeg, audio)
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1
 .\lancer.ps1
 .\stop.ps1
+.\lancer.ps1 -Doctor
 ```
+
+`lancer` installe les dépendances Python dans le venv au premier lancement (ou après une mise à jour de `requirements.txt`). `setup.sh` / `setup.ps1` reste disponible pour forcer une réinstallation.
 
 Si PowerShell refuse de lancer le script : `powershell -ExecutionPolicy Bypass -File lancer.ps1` (ou double-clic sur `lancer.vbs`, qui ne montre aucune fenêtre).
 
 ### macOS
 
 ```sh
-./setup.sh
 ./lancer.sh
 ./stop.sh
 ```
@@ -119,7 +134,7 @@ SEAMLESS_MUSIC_DIR=/chemin/vers/ma/musique
 
 Sous Windows : définir `$env:SEAMLESS_MUSIC_DIR = "D:\Ma musique"` dans la session PowerShell avant `.\lancer.ps1`.
 
-Les dossiers de musique sont ouverts en lecture seule : Seamless n'y écrit ni n'y supprime jamais rien.
+Les dossiers de musique sont ouverts en lecture seule : Seamless n'y écrit ni n'y supprime jamais rien. Les **dossiers virtuels** (onglet banque) ne sont qu'un classement en base (`data/library.json`) — aucun fichier n'est déplacé.
 
 Les dossiers `data/` et `downloads/` sont créés au premier lancement et ne sont jamais versionnés.
 
@@ -145,6 +160,8 @@ Souris :
 Boutons de l'interface :
 
 - **Remplir** : ajoute 10 morceaux à la file (anti-doublon, artistes espacés).
+- **BEAT SYNC** : active/désactive le calage tempo de la piste entrante (repli crossfade si la mesure n'est pas fiable).
+- **Dossiers** (banque) : créer / renommer / supprimer un dossier virtuel, y ranger des morceaux, régler son auto-refill.
 - **Vider** : vide la file d'attente (confirmation en deux clics).
 - **Vider imports** : supprime tous les fichiers de `downloads/` (imports et téléchargements) ; pour un seul morceau, menu `⋮` → « Supprimer l'import ». Le dossier musique personnel n'est jamais modifié.
 - **Tout couper** : arrête Seamless, serveur compris (confirmation en deux clics).
@@ -174,9 +191,9 @@ Ce que contiennent les dossiers créés au runtime :
 
 | Dossier | Contenu | Conséquence si supprimé |
 | --- | --- | --- |
-| `data/` | file, historique, cues analysés, réglages, logs | perte de la reprise de session et des cues (réanalysés au besoin) |
+| `data/` | file, historique, cues, BPM (`beats.json`), dossiers virtuels (`library.json`), réglages, logs | perte de la reprise de session, des cues et du classement (réanalysés au besoin) |
 | `downloads/` | morceaux téléchargés (yt-dlp) et importés | perte de ces fichiers ; le dossier musique personnel n'est **jamais** touché |
-| `.venv/` | environnement Python | recréé par `setup.sh` / `setup.ps1` |
+| `.venv/` | environnement Python | recréé au lancement suivant |
 
 Pour ne garder que le code : supprimer `data/`, `downloads/` et `.venv/` sans effacer le dossier du projet.
 
@@ -185,7 +202,10 @@ Pour ne garder que le code : supprimer `data/`, `downloads/` et `.venv/` sans ef
 ```
 Seamless/
 ├── app/
-│   ├── engine.py        # moteur : mixage, crossfade, cues, ducking
+│   ├── engine.py        # moteur : mixage, crossfade, cues, ducking, beat sync (atempo)
+│   ├── beats.py         # BPM / grille par enveloppe RMS 100 Hz (numpy), cache + data/beats.json
+│   ├── prep.py          # pré-analyse de fond (4 prochaines pistes + courante), thread daemon
+│   ├── library.py       # dossiers virtuels persistés (data/library.json), fichiers intacts
 │   ├── output_alsa.py   # sortie ALSA native (Linux, ctypes)
 │   ├── output_sd.py     # sortie sounddevice (Windows / macOS)
 │   ├── server.py        # FastAPI : API JSON, SSE, static
@@ -194,9 +214,9 @@ Seamless/
 │   ├── ytdl.py          # téléchargement YouTube (yt-dlp, 2 jobs max)
 │   └── static/          # UI vanilla : index.html, app.js, style.css
 ├── tests/               # pytest headless (sortie audio factice)
-├── data/                # runtime : état, cues, pid, logs (non versionné)
+├── data/                # runtime : état, cues, BPM, dossiers virtuels, pid, logs (non versionné)
 ├── downloads/           # musiques téléchargées / importées (non versionné)
-└── .venv/               # environnement Python créé par setup (non versionné)
+└── .venv/               # environnement Python créé au premier lancement (non versionné)
 ```
 
 Versionnés : `app/`, `tests/`, `docs/`, les scripts `setup`/`lancer`/`stop`/`installer`, `requirements.txt`, `README.md`, `LICENSE` et `.github/`.
@@ -205,17 +225,18 @@ Versionnés : `app/`, `tests/`, `docs/`, les scripts `setup`/`lancer`/`stop`/`in
 Un seul thread mixeur possède le rendu ; l'horloge est l'écriture bloquante vers la sortie.
 Chaque piste est un pipe `ffmpeg` en float32 stéréo au taux du device, ouverte juste avant son fade.
 Les cues (−35 dBFS) coupent les silences : la transition se termine pile à la fin du signal.
+Un thread daemon (`app/prep.py`) pré-analyse BPM et cues des pistes à venir ; le beat sync applique `atempo` sur la piste entrante quand la grille est fiable.
 
 ## Tests
 
 ```sh
-.venv/bin/python -m pytest tests/ -q      # Linux / macOS
-.venv\Scripts\python -m pytest tests\ -q  # Windows
+~/.venvs/autodj/bin/python -m pytest tests/ -q   # venv de la machine (ou .venv/bin/python)
+.venv\Scripts\python -m pytest tests\ -q         # Windows
 ```
 
-90 tests headless : aucun device audio requis, `ffmpeg`/`ffprobe` requis (WAV synthétiques).
+127 tests headless : aucun device audio requis, `ffmpeg`/`ffprobe` requis (WAV synthétiques).
 La CI GitHub Actions couvre Linux, Windows et macOS (`.github/workflows/tests.yml`) ;
-les 2 tests du backend ALSA (`libasound.so.2` chargée à l'import du module) ne tournent que sous Linux.
+les 2 cas du backend ALSA (`libasound.so.2` chargée à l'import du module) sont désélectionnés hors Linux (`-k "not alsa"`) : 127 sous Linux, 125 sous Windows/macOS.
 
 ## Dépannage
 

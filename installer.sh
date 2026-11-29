@@ -2,13 +2,43 @@
 # Seamless — installe un raccourci de bureau et une entrée de menu (Linux).
 # Usage : ./installer.sh
 # Crée ~/.local/share/applications/seamless.desktop (+ copie sur le Bureau s'il existe).
+# Si les dépendances manquent, setup.sh est lancé automatiquement avant.
+# Codes retour : 0 raccourcis créés (même si le setup a échoué, message affiché)
+#               1 écriture du raccourci impossible
 cd "$(dirname "$0")" || exit 1
 ABS=$(pwd)
 
 APP_DIR="$HOME/.local/share/applications"
 DESKTOP_FILE="$APP_DIR/seamless.desktop"
 
-chmod +x lancer.sh stop.sh 2>/dev/null
+chmod +x setup.sh lancer.sh stop.sh installer.sh 2>/dev/null
+
+# même règle que lancer.sh : SEAMLESS_PY > .venv > venvs locaux > python3
+runtime_ok() {
+  command -v "$1" >/dev/null 2>&1 || return 1
+  "$1" -c 'import fastapi, numpy, uvicorn, yt_dlp' >/dev/null 2>&1 || return 1
+  case "$(uname -s 2>/dev/null)" in
+    Linux) return 0 ;;
+    *) "$1" -c 'import sounddevice' >/dev/null 2>&1 ;;
+  esac
+}
+USABLE=""
+for c in "${SEAMLESS_PY:-}" ".venv/bin/python" "$HOME/.venvs/seamless/bin/python" \
+         "$HOME/.venvs/autodj/bin/python" python3; do
+  [ -n "$c" ] || continue
+  runtime_ok "$c" && { USABLE=1; break; }
+done
+if [ -z "$USABLE" ]; then
+  echo "dépendances manquantes — installation automatique avant de créer les raccourcis…"
+  sh "$ABS/setup.sh" --quiet
+  RC=$?
+  if [ "$RC" -ne 0 ]; then
+    echo ""
+    echo "installation incomplète (code $RC) — les raccourcis sont créés quand même."
+    echo "corrigez avec : \"$ABS/setup.sh\"   (diagnostic : \"$ABS/setup.sh\" --doctor)"
+    echo "journal : \"$ABS/data/install.log\""
+  fi
+fi
 
 # guillemets seulement si le chemin contient une espace (Exec n'est pas un shell)
 q() { case "$1" in *" "*) printf '"%s"' "$1" ;; *) printf '%s' "$1" ;; esac; }

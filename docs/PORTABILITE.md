@@ -17,7 +17,23 @@ CI : `.github/workflows/tests.yml` — ffmpeg/ffprobe installés (sous Ubuntu, l
 `app.server`, puis `pytest tests/` sur les 3 OS, headless (la sortie audio est injectée,
 aucun device réel). Les 2 tests du backend ALSA (`app/output_alsa.py` charge
 `libasound.so.2` dès l'import) sont désélectionnés hors Linux (`-k "not alsa"`) :
-90 tests sous Linux, 88 sous Windows/macOS.
+127 tests sous Linux, 125 sous Windows/macOS.
+
+## v1.2 — modules et données
+
+| Élément | Détail | Impact portabilité |
+| --- | --- | --- |
+| `app/beats.py` | BPM + grille par enveloppe RMS à 100 Hz (numpy seul, **sans librosa**) ; cache RAM + `data/beats.json` ; `plan_sync` replie sur le crossfade si BPM/confiance insuffisants ou écart > 8 %. | Pur Python/numpy, identique sur les 3 OS. |
+| `app/prep.py` | Pré-analyse de fond des 4 prochaines pistes + piste courante, thread **daemon**. | Thread non bloquant ; ne retient pas l'arrêt du serveur. |
+| `app/library.py` | Dossiers **virtuels** persistés dans `data/library.json` ; aucun fichier déplacé (musique en lecture seule). | Chemins via `pathlib`, aucun souci de séparateur. |
+| Beat sync | `atempo` ffmpeg sur la piste entrante, `settings.beat_sync`, BPM effectif = BPM × atempo ; repli crossfade classique. | Dépend uniquement du filtre `atempo` de ffmpeg (présent partout). |
+| Auto-refill | `auto_queue.mode` = `all` / `folders` / `files`, overrides par fichier, badge AUTO/OFF, « N éligibles ». | Logique pure côté `queue_rules.py`. |
+| Données | `data/beats.json` (BPM) et `data/library.json` (dossiers) en plus de `state.json` / `cues.json` ; écritures atomiques. | Créés à la volée ; absents = comportement par défaut. |
+
+**Aucune nouvelle dépendance runtime** : numpy était déjà là, pas de librosa, pas de nouveau paquet audio.
+`faster-whisper` (~200 Mo) reste **optionnel** (`--with-asr` / `-WithAsr`), jamais chargé en lecture.
+
+Rétrocompatibilité : `state.json` sans `mode` / `beat_sync` → `all` / `True` ; sans `library.json`, toute la banque est dans « Général ».
 
 ## Backends audio
 
@@ -41,23 +57,27 @@ Dépendances : `libasound2` (Linux, `libasound2t64` ≥ 24.04) ; `sounddevice; s
 
 ## Installation et lancement
 
+Depuis la v1.2, `lancer.sh` / `lancer.ps1` **installent eux-mêmes** les dépendances Python dans le venv au premier lancement (et après une mise à jour de `requirements.txt`). `setup.sh` / `setup.ps1` reste là pour forcer une réinstallation. Guide complet : `docs/INSTALLATION.md`.
+
+Options communes : `--with-asr` (Whisper, optionnel ~200 Mo), `--system` (paquets système), `--doctor` (diagnostic), `--repair` (venv cassé), `--quiet` — soit `-WithAsr`, `-System`, `-Doctor`, `-Repair`, `-Quiet` sous PowerShell.
+
 **Linux**
 
 ```sh
-./setup.sh          # venv .venv + dépendances (+ alerte si ffmpeg manque)
-./lancer.sh         # arrière-plan, log data/server.log, ouvre l'UI
+./lancer.sh         # installe si besoin, arrière-plan, log data/server.log, ouvre l'UI
 ./lancer.sh 8093    # autre port (après ./stop.sh)
 ./lancer.sh --fg    # premier plan (debug, Ctrl-C)
+./lancer.sh --doctor  # dépendances, ffmpeg, backend audio
 ./stop.sh           # arrêt propre (pid file, kill ciblé)
 ```
 
 **Windows (PowerShell 5.1 ou 7)**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-.\lancer.ps1              # arrière-plan, log data\server.log (stderr : data\server.err.log), ouvre l'UI
+.\lancer.ps1              # installe si besoin, arrière-plan, log data\server.log (stderr : data\server.err.log), ouvre l'UI
 .\lancer.ps1 -Port 8093   # autre port (après .\stop.ps1)
-.\lancer.ps1 -Setup       # réinstalle les dépendances puis lance
+.\lancer.ps1 -Repair      # venv cassé
+.\lancer.ps1 -WithAsr     # ajoute faster-whisper (optionnel)
 .\stop.ps1
 ```
 
@@ -67,7 +87,6 @@ Les `.ps1` sont en **UTF-8 avec BOM** : PowerShell 5.1 lit sinon les accents en 
 **macOS**
 
 ```sh
-./setup.sh
 ./lancer.sh
 ./stop.sh
 ```

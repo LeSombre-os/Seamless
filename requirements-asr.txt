@@ -1,0 +1,6 @@
+# Optionnel : ASR (faster-whisper). Seamless n'utilise PAS l'ASR en lecture ;
+# ne pas installer par défaut (~200 Mo : ctranslate2, tokenizers, onnxruntime).
+#   Linux/macOS : ./setup.sh --with-asr
+#   Windows     : .\setup.ps1 -WithAsr
+-r requirements.txt
+faster-whisper

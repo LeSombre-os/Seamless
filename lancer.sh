@@ -2,21 +2,60 @@
 # Seamless — lance le serveur en arrière-plan et ouvre l'UI.
 # Usage : ./lancer.sh [port]          (défaut 8092)
 #         ./lancer.sh --fg [port]     (premier plan, pour debug)
+#         ./lancer.sh --doctor        (diagnostic de l'installation, ne modifie rien)
+#
+# Si les dépendances Python manquent, setup.sh est lancé automatiquement (une
+# fois), puis le contrôle est refait — aucune commande pip à copier dans le cas
+# standard. En cas d'échec, le diagnostic de setup.sh s'affiche.
+# Codes retour : 0 ok / déjà lancé · 2 Python · 3 venv · 4 pip · 5 système
+#               6 post-check · 1 lancement impossible (curl, port, serveur muet)
 cd "$(dirname "$0")" || exit 1
 # config locale non versionnée (ex. SEAMLESS_MUSIC_DIR=...) : exportée vers le serveur
 if [ -f data/local.env ]; then set -a; . ./data/local.env; set +a; fi
+
+case "${1:-}" in
+  --doctor) exec sh ./setup.sh --doctor ;;
+  -h|--help) sh ./setup.sh --help; exit 0 ;;
+esac
 mkdir -p data
 
 # interpréteur : SEAMLESS_PY > .venv > ~/.venvs/seamless > ~/.venvs/autodj > python3
-PY=""
-for c in "${SEAMLESS_PY:-}" ".venv/bin/python" "$HOME/.venvs/seamless/bin/python" \
-         "$HOME/.venvs/autodj/bin/python" python3; do
-  [ -n "$c" ] || continue
-  if command -v "$c" >/dev/null 2>&1; then PY="$c"; break; fi
-done
-[ -n "$PY" ] || { echo "python introuvable — installez Python 3 puis ./setup.sh"; exit 1; }
-"$PY" -c "import fastapi, numpy, uvicorn" 2>/dev/null || {
-  echo "$PY : fastapi/numpy/uvicorn absents — lancez ./setup.sh"; exit 1; }
+runtime_ok() {
+  command -v "$1" >/dev/null 2>&1 || return 1
+  "$1" -c 'import fastapi, numpy, uvicorn, yt_dlp' >/dev/null 2>&1 || return 1
+  case "$(uname -s 2>/dev/null)" in
+    Linux) return 0 ;;
+    *) "$1" -c 'import sounddevice' >/dev/null 2>&1 ;;
+  esac
+}
+
+pick_runtime() {
+  for c in "${SEAMLESS_PY:-}" ".venv/bin/python" "$HOME/.venvs/seamless/bin/python" \
+           "$HOME/.venvs/autodj/bin/python" python3 python; do
+    [ -n "$c" ] || continue
+    if runtime_ok "$c"; then printf '%s' "$c"; return 0; fi
+  done
+  return 1
+}
+
+PY=$(pick_runtime) || PY=""
+if [ -z "$PY" ]; then
+  echo "dépendances Python manquantes — installation automatique (une fois)…"
+  sh ./setup.sh --quiet
+  RC=$?
+  if [ "$RC" -ne 0 ]; then
+    echo ""
+    echo "installation automatique interrompue (code $RC) — rien n'a été lancé."
+    echo "diagnostic complet : sh ./setup.sh"
+    echo "journal            : data/install.log"
+    exit "$RC"
+  fi
+  PY=$(pick_runtime) || PY=""
+  if [ -z "$PY" ]; then
+    echo "installation terminée mais les modules ne s'importent pas — vérifiez : sh ./setup.sh --doctor"
+    exit 6
+  fi
+fi
 
 open_ui() {
   if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 &
@@ -24,7 +63,7 @@ open_ui() {
   fi
 }
 
-case "$1" in
+case "${1:-}" in
   --fg) shift; exec "$PY" -m app.server --port "${1:-8092}" ;;
 esac
 PORT="${1:-8092}"

@@ -668,3 +668,92 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .auto-btn { min-height: 38px; }
   .ghost-btn { min-height: 44px; }
 }
+
+/* ---------- v1.2 : beat sync (bouton + badges) ---------- */
+#btn-sync { padding: 0 12px; font-size: 11px; letter-spacing: .08em; }
+#btn-sync.on { background: var(--cyan); border-color: var(--cyan); color: #072b33; }
+.np-badge.sync { color: #072b33; background: var(--cyan); }
+.badge-bpm, .badge-sync {
+  flex: none; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  padding: 1px 6px; border-radius: 99px;
+}
+.badge-bpm { color: var(--muted); border: 1px solid var(--line); }
+.badge-sync { color: #072b33; background: var(--cyan); }
+
+/* ---------- v1.2 : dossiers virtuels + auto-refill ---------- */
+.folders {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.folder-chips {
+  display: flex; align-items: center; gap: 5px;
+  overflow-x: auto; min-width: 0; padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+.chip-wrap {
+  display: inline-flex; align-items: stretch; flex: none;
+  border: 1px solid var(--line); border-radius: 99px;
+  background: var(--bg-input); overflow: hidden;
+}
+.chip-wrap.on {
+  border-color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, var(--bg-input));
+}
+.chip-wrap.drop-chip {
+  border-color: var(--cyan);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cyan) 35%, transparent);
+}
+.chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; font-size: 11px; color: var(--muted);
+  max-width: 150px;
+}
+.chip-wrap.on .chip { color: var(--green); font-weight: 700; }
+.chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-count { font-size: 10px; opacity: .65; font-variant-numeric: tabular-nums; }
+.chip-auto, .chip-more {
+  padding: 0 6px; font-size: 11px; color: var(--muted);
+  border-left: 1px solid var(--line);
+}
+.chip-auto.on { color: var(--green); }
+.chip-auto:hover, .chip-more:hover { color: var(--txt); background: var(--panel2); }
+.folder-add {
+  flex: none; padding: 3px 9px; border-radius: 99px;
+  border: 1px dashed var(--line); color: var(--muted); font-size: 11px;
+}
+.folder-add:hover { border-color: var(--green); color: var(--green); }
+#auto-mode {
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--txt); font: inherit; font-size: 11px; padding: 4px 6px;
+}
+#auto-mode:hover { border-color: var(--green); }
+.auto-eligible { font-size: 10px; color: var(--muted); white-space: nowrap; }
+.badge-folder {
+  flex: none; max-width: 100px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 10px; color: var(--cyan);
+  border: 1px solid color-mix(in srgb, var(--cyan) 40%, transparent);
+  padding: 1px 6px; border-radius: 99px;
+}
+.bank-row .badge-auto {
+  flex: none; font-size: 9px; font-weight: 700; color: var(--green);
+  border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+  padding: 1px 5px; border-radius: 99px;
+}
+.bank-row .badge-off {
+  flex: none; font-size: 9px; font-weight: 700; padding: 1px 5px;
+  color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.bank-row.ineligible { opacity: .45; }
+#folder-modal .modal { width: min(420px, 92vw); }
+#folder-name, #folder-select {
+  width: 100%; margin-top: 12px; padding: 9px 10px;
+  background: var(--bg-input); border: 1px solid var(--line);
+  border-radius: 8px; color: var(--txt); font: inherit;
+}
+.modal-err { margin-top: 8px; font-size: 12px; color: var(--red); }
+@media (max-width: 899px) {
+  .folders { flex-wrap: wrap; }
+  .folder-chips { flex-basis: 100%; }
+}

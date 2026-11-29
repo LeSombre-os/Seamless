@@ -1,41 +1,83 @@
 ﻿#Requires -Version 5.1
 # Seamless — lance le serveur en arrière-plan et ouvre l'UI (Windows).
-# Usage : .\lancer.ps1 [-Port 8092] [-Setup]
+# Usage : .\lancer.ps1 [-Port 8092] [-Setup] [-Doctor]
+#
+# Si les imports manquent (ou si .venv est absent), setup.ps1 est lancé
+# automatiquement (une fois), puis le contrôle est refait — aucune commande pip
+# à copier dans le cas standard. En cas d'échec, le diagnostic de setup s'affiche.
+# Codes retour : 0 ok / déjà lancé · 2 Python · 3 venv · 4 pip · 5 système
+#               6 post-check · 1 lancement impossible (serveur muet, pid vivant)
 [CmdletBinding()]
 param(
     [int]$Port = 8092,
-    [switch]$Setup
+    [switch]$Setup,
+    [switch]$Doctor
 )
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 $env:PYTHONUTF8 = "1"
+
+$Root = $PSScriptRoot
+$Py = Join-Path $Root ".venv\Scripts\python.exe"
+$SetupScript = Join-Path $Root "setup.ps1"
+$LogFile = Join-Path $Root "data\install.log"
+
+# hôte PowerShell courant (powershell.exe ou pwsh.exe) pour lancer setup.ps1
+# dans un processus séparé : un `exit` du setup ne tue pas le lanceur.
+$psExe = "powershell.exe"
+try {
+    $hostProc = Get-Process -Id $PID -ErrorAction Stop
+    if ($hostProc.Path) { $psExe = $hostProc.Path }
+} catch { }
+
+if ($Doctor) {
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File $SetupScript -Doctor
+    exit $LASTEXITCODE
+}
+
 New-Item -ItemType Directory -Force -Path "data" | Out-Null
 
-$py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
-$fresh = -not (Test-Path $py)
-if ($fresh) {
-    if (Get-Command py -ErrorAction SilentlyContinue) { & py -3 -m venv .venv }
-    if (-not (Test-Path $py) -and (Get-Command python -ErrorAction SilentlyContinue)) {
-        & python -m venv .venv
+function Test-Deps {
+    if (-not (Test-Path -LiteralPath $Py)) { return $false }
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Py -c "import fastapi, numpy, uvicorn, yt_dlp" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        & $Py -c "import sounddevice" 2>&1 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $old
     }
-    if (-not (Test-Path $py)) {
-        Write-Host "venv impossible — installez Python 3.10+ : winget install Python.Python.3.12"
-        exit 1
+}
+
+$needSetup = $Setup -or -not (Test-Deps)
+if ($needSetup) {
+    Write-Host "dépendances manquantes — installation automatique (une fois)…"
+    $setupArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $SetupScript)
+    if (-not $Setup) { $setupArgs += "-Quiet" }
+    & $psExe @setupArgs
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0) {
+        Write-Host ""
+        Write-Host "installation automatique interrompue (code $rc) — rien n'a été lancé."
+        switch ($rc) {
+            2 { Write-Host "Python 3.10+ introuvable — winget install Python.Python.3.12 (puis rouvrez le terminal)" }
+            3 { Write-Host "création du venv impossible — voir le message ci-dessus" }
+            4 { Write-Host "pip a échoué — journal : $LogFile" }
+            5 { Write-Host "dépendance système manquante — ffmpeg : winget install Gyan.FFmpeg" }
+            6 { Write-Host "vérification post-install échouée — .\setup.ps1 -Doctor" }
+            default { Write-Host "diagnostic : .\setup.ps1 -Doctor" }
+        }
+        Write-Host "diagnostic complet : powershell -ExecutionPolicy Bypass -File `"$SetupScript`""
+        exit $rc
     }
-}
-$ver = "$(& $py -c "import sys; print('%d.%d' % sys.version_info[:2])")".Trim()
-if ($ver -notmatch '^\d+\.\d+$' -or [version]$ver -lt [version]"3.10") {
-    Write-Host "Python 3.10+ requis (trouvé : $ver) — winget install Python.Python.3.12, puis supprimez .venv et relancez"
-    exit 1
-}
-if ($Setup -or $fresh) {
-    & $py -m pip install -r (Join-Path $PSScriptRoot "requirements.txt")
-    if ($LASTEXITCODE -ne 0) { Write-Host "pip install a échoué"; exit 1 }
-}
-& $py -c "import fastapi, numpy, uvicorn" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "fastapi/numpy/uvicorn absents — lancez .\setup.ps1 (ou .\lancer.ps1 -Setup)"
-    exit 1
+    if (-not (Test-Deps)) {
+        Write-Host "installation terminée mais les modules ne s'importent pas — .\setup.ps1 -Doctor"
+        exit 6
+    }
 }
 
 $pidFile = Join-Path $PSScriptRoot "data\server.pid"
@@ -67,13 +109,22 @@ if (Test-Path $pidFile) {
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
 }
 
-$p = Start-Process -FilePath $py -ArgumentList "-m", "app.server", "--port", "$Port" `
+# Seamless répond déjà sur ce port alors que le pid file est absent/obsolète :
+# lancer une 2e instance échouerait sur le bind, mais /api/state répondrait pour
+# l'ancienne -> « en ligne » mensonger et pid file pointant sur un process mort.
+$url = "http://127.0.0.1:$Port"
+try {
+    Invoke-WebRequest -Uri "$url/api/state" -UseBasicParsing -TimeoutSec 2 | Out-Null
+    Write-Host "Seamless répond déjà sur $Port sans pid file valide — arrêtez-le (puis relancez) ou changez de port"
+    exit 1
+} catch { }
+
+$p = Start-Process -FilePath $Py -ArgumentList "-m", "app.server", "--port", "$Port" `
     -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput (Join-Path $PSScriptRoot "data\server.log") `
     -RedirectStandardError (Join-Path $PSScriptRoot "data\server.err.log")
 $p.Id | Out-File -Encoding ascii $pidFile
 
-$url = "http://127.0.0.1:$Port"
 $ok = $false
 for ($i = 0; $i -lt 60; $i++) {
     try {

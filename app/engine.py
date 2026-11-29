@@ -181,9 +181,11 @@ def xf_gains(curve: str, pc) -> tuple[np.ndarray, np.ndarray]:
 class _Track:
     """Piste ouverte : analyse (chiffrée RAM), pipe ffmpeg, thread lecteur -> queue bornée."""
 
-    def __init__(self, path: str, rate: int, data_dir: str, ffmpeg: str, start: float | None = None):
+    def __init__(self, path: str, rate: int, data_dir: str, ffmpeg: str, start: float | None = None,
+                 atempo: float = 1.0):
         self.path, self.rate, self.data_dir, self.ffmpeg = path, rate, data_dir, ffmpeg
         self._start_arg = start           # seek explicite (restauration) sinon cue_in
+        self.atempo = float(atempo) if atempo else 1.0   # étirement sync beats (1 = natif)
         self.a: Analysis | None = None
         self.start: float | None = None
         self.q: Queue = Queue(maxsize=QUEUE_MAX)
@@ -192,6 +194,8 @@ class _Track:
         self.tot = 0                      # frames décodées (lecteur)
         self.reach = 0.0                  # position fichier atteinte par le décodage (fin)
         self.eof = False; self.err = False; self.stop = False
+        self.beats_ready = False          # grille analysée (thread lecteur), plan possible
+        self.plan_tried = False           # upgrade sync tenté une fois
         self.announced = False; self.corrupt_fired = False
         self.promo = None                 # instant de promotion (rampe d'entrée), None si via fade
         self.proc = None
@@ -203,16 +207,23 @@ class _Track:
             self.a = analyze(self.path, self.ffmpeg, self.data_dir)
         except Exception:
             self.err = True
+        try:                              # grille de beats : cache chaud pour le mixeur
+            from . import beats as _beats
+            _beats.analyze_beats(self.path, data_dir=self.data_dir, ffmpeg=self.ffmpeg)
+            self.beats_ready = True
+        except Exception:
+            pass
         if self._start_arg is not None:
             self.start = min(max(self._start_arg, 0.0), max(self.a["duration"] - 0.01, 0.0) if self.a else 0.0)
         elif self.a:
             self.start = float(self.a["cue_in"])
         bs = DBLK * 2 * 4
         try:
+            af = [] if self.atempo == 1.0 else ["-af", f"atempo={self.atempo:.6f}"]
             cmd = (["-hide_banner", "-loglevel", "error"]
                    + (["-ss", f"{self.start:.3f}"] if self.start else [])   # seek AVANT -i (rapide)
-                   + ["-i", self.path, "-map", "0:a", "-f", "f32le",
-                      "-ac", "2", "-ar", str(self.rate), "pipe:1"])
+                   + ["-i", self.path, "-map", "0:a"] + af
+                   + ["-f", "f32le", "-ac", "2", "-ar", str(self.rate), "pipe:1"])
             p = subprocess.Popen([self.ffmpeg] + cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.proc = p
             carry = b""
@@ -232,7 +243,7 @@ class _Track:
             self.err = True
         finally:
             self.eof = True
-            self.reach = (self.start or 0.0) + self.tot / self.rate
+            self.reach = (self.start or 0.0) + self.tot / self.rate * self.atempo
             try:
                 if self.proc:
                     self.proc.stdout.close(); self.proc.wait()
@@ -269,6 +280,9 @@ class Engine:
         self._cur: _Track | None = None
         self._nxt: _Track | None = None
         self._fade = None                 # (f0, L, kill, audio, curve)
+        self._fade_at = None              # début du fondu naturel (beat, horloge playback)
+        self._sync = None                 # plan de sync appliqué (status) ou None
+        self._beat_sync = True            # sync beats activée par défaut
         self._skip = False
         self._pending = None              # position de restauration pour la prochaine promo
         self._empty_fired = False
@@ -313,6 +327,21 @@ class Engine:
 
     def set_crossfade(self, seconds: float):
         self._xf = min(max(float(seconds), 2.0), 16.0)
+        # Le fondu a bougé : recalcule le beat de départ sans rouvrir (start/atempo valides).
+        if getattr(self, "_sync", None) and getattr(self, "_fade_at", None) is not None:
+            try:
+                cur, nxt = self._cur, self._nxt
+                if cur is not None and nxt is not None:
+                    plan = self._plan_for(cur, nxt.path)
+                    if plan is not None:
+                        self._fade_at = plan["fade_start"]
+                        self._sync["fade_start"] = plan["fade_start"]
+            except Exception:
+                pass
+
+    def set_beat_sync(self, on: bool):
+        """Sync beats (défaut True) : prend effet à la prochaine ouverture de piste."""
+        self._beat_sync = bool(on)
 
     def set_crossfade_curve(self, name: str):
         """Courbe du crossfade ; valeur inconnue -> on garde l'actuelle (jamais d'exception)."""
@@ -361,7 +390,7 @@ class Engine:
         path = cur.path if cur else None
         pos = dur = cin = cout = 0.0
         if cur and cur.a is not None and cur.start is not None:
-            pos = cur.start + cur.consumed / rate
+            pos = cur.start + cur.consumed / rate * (getattr(cur, "atempo", 1.0) or 1.0)
             dur, cin, cout = cur.a["duration"], cur.a["cue_in"], cur.a["cue_out"]
         fading, audio = False, False
         fade = self._fade                 # une seule lecture : le mixeur peut la purger
@@ -378,7 +407,7 @@ class Engine:
         if (fading and audio and nxt is not None and nxt.a is not None
                 and nxt.start is not None):
             incoming = {"path": nxt.path,
-                        "pos": nxt.start + nxt.consumed / rate,
+                        "pos": nxt.start + nxt.consumed / rate * (getattr(nxt, "atempo", 1.0) or 1.0),
                         "dur": nxt.a["duration"],
                         "cue_in": nxt.a["cue_in"],
                         "cue_out": nxt.a["cue_out"]}
@@ -388,6 +417,8 @@ class Engine:
                 "next": list(self._queue), "volume": self._volume,
                 "ducking": self._ducking, "crossfade": self._xf,
                 "crossfade_curve": self._xf_curve,
+                "beat_sync": self._beat_sync,
+                "sync": dict(self._sync) if self._sync else None,
                 "preview": self._preview_path is not None}
 
     # ---------------- Mixeur ------------------------------------------
@@ -413,15 +444,18 @@ class Engine:
     def _apply(self, k, v):
         if k == "q":
             self._queue = list(v)
-            # Suivante déjà préchargée mais retirée de la file : ne pas la jouer quand même
-            # (sinon la piste supprimée/écrasée par l'UI s'enchaîne et la file affichée ment).
+            # Suivante préchargée qui n'est plus le chef de file : ne pas la jouer quand
+            # même (l'UI affichait next=[] / un autre ordre et la piste retirée s'enchaînait).
             tr = self._nxt
             if (tr is not None and tr.path != self._preview_path
-                    and tr.path not in self._queue):
+                    and (not self._queue or self._queue[0] != tr.path)):
                 tr.kill(); self._nxt = None
+                self._fade_at = None; self._sync = None
                 if self._fade is not None and self._fade[2]:   # fade skip visait cette piste
                     self._fade = None
                     self._skip = bool(self._queue)             # re-planifie sur la nouvelle file
+                elif self._fade is not None and self._queue:
+                    self._open_next()          # fondu naturel en cours : entrant remplacé
         elif k == "toggle":
             self._playing = not self._playing
         elif k == "skip":
@@ -434,13 +468,17 @@ class Engine:
             if self._cur is not None and self._cur.a is not None:
                 p = min(max(v, self._cur.a["cue_in"]), max(self._cur.a["cue_out"] - 0.05, 0.0))
                 old = self._cur; old.kill()
-                self._cur = _Track(old.path, self._rate, self._data_dir, self._ffmpeg, start=p)
+                self._cur = _Track(old.path, self._rate, self._data_dir, self._ffmpeg, start=p,
+                                   atempo=getattr(old, "atempo", 1.0) or 1.0)
                 self._cur.promo = p     # rampe d'entrée calée sur la position audio de la piste
+                self._fade_at = None    # plan du fondu suivant calé sur l'ancien départ
                 if self._fade is not None:
                     # Fade en cours calé sur l'ancienne position et sur un entrant déjà consommé :
                     # on l'annule et on rend l'entrant à la file (il sera rouvert depuis cue_in).
                     self._fade = None
                     if self._nxt is not None and self._nxt.path != self._preview_path:
+                        if self._sync and self._sync.get("path") == self._nxt.path:
+                            self._sync = None
                         self._nxt.kill(); self._nxt = None
             else:
                 self._pending = max(v, 0.0)
@@ -451,6 +489,7 @@ class Engine:
                 return                            # audition déjà en cours sur ce path : no-op
             self._queue = []                      # file suspendue (le serveur la remet via requeue)
             self._preview_path = v
+            self._fade_at = None; self._sync = None    # audition : jamais de plan de sync
             if self._nxt is not None:             # remplace une audition pas encore audible
                 self._nxt.kill()
             self._nxt = _Track(v, self._rate, self._data_dir, self._ffmpeg)
@@ -551,12 +590,62 @@ class Engine:
         if tr.a is None: return True
         return tr.tot == 0 or tr.reach < tr.a["cue_out"] - CORRUPT_SLACK
 
+    def _plan_for(self, cur, path: str):
+        """Plan de sync sortante -> entrante (RAM seule : cache beats des deux côtés)."""
+        try:
+            from . import beats as _beats
+            bo, bi = _beats.cached(cur.path), _beats.cached(path)
+            if bo is None or bi is None or cur.a is None or cur.start is None:
+                return None
+            a = cur.a
+            xf = self._xf_len()
+            half = max((a["cue_out"] - a["cue_in"]) / 2.0, 0.0)
+            return _beats.plan_sync(
+                bo, bi, nominal_fade_start=a["cue_out"] - min(xf, half), fade_len=xf,
+                out_start=cur.start, out_atempo=getattr(cur, "atempo", 1.0) or 1.0)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _sync_dict(path, plan):
+        return {"path": path, "fade_start": plan["fade_start"], "atempo": plan["atempo"],
+                "bpm_out": plan["bpm_out"], "bpm_in": plan["bpm_in"]}
+
     def _open_next(self):
         p = self._queue[0]
-        start = self._pending
-        t = _Track(p, self._rate, self._data_dir, self._ffmpeg, start=start)
+        start, atempo, fade_at, sync = self._pending, 1.0, None, None
+        cur = self._cur
+        if (self._beat_sync and not self._skip and self._fade is None and cur is not None
+                and cur.path != self._preview_path and p != self._preview_path):
+            plan = self._plan_for(cur, p)
+            if plan is not None:
+                start, atempo = plan["start"], plan["atempo"]
+                fade_at, sync = plan["fade_start"], self._sync_dict(p, plan)
         self._pending = None
-        self._nxt = t
+        self._fade_at, self._sync = fade_at, sync
+        self._nxt = _Track(p, self._rate, self._data_dir, self._ffmpeg, start=start,
+                           atempo=atempo)
+
+    def _upgrade_sync(self, cur, fs: float, pos: float):
+        """Plan de sync apparu après l'ouverture de `_nxt` (grille analysée en lecteur) :
+        rouvre l'entrant étiré tant que le fondu n'a pas commencé."""
+        nxt = self._nxt
+        if (not self._beat_sync or self._skip or self._fade is not None or nxt is None
+                or self._sync is not None or nxt.path == self._preview_path
+                or not getattr(nxt, "beats_ready", False)
+                or getattr(nxt, "plan_tried", False)):
+            return
+        nxt.plan_tried = True
+        if pos >= (self._fade_at if self._fade_at is not None else fs) - 0.5:
+            return
+        plan = self._plan_for(cur, nxt.path)
+        if plan is None:
+            return
+        nxt.kill()
+        self._nxt = _Track(nxt.path, self._rate, self._data_dir, self._ffmpeg,
+                           start=plan["start"], atempo=plan["atempo"])
+        self._fade_at = plan["fade_start"]
+        self._sync = self._sync_dict(nxt.path, plan)
 
     def _ready(self, tr) -> bool:
         return tr is not None and tr.a is not None and (tr.buf.shape[0] or not tr.q.empty())
@@ -568,6 +657,8 @@ class Engine:
         self._ev("corrupt", {"path": tr.path}); tr.kill()
         if self._queue and self._queue[0] == tr.path: self._queue.pop(0)
         self._nxt = None
+        if self._sync and self._sync.get("path") == tr.path: self._sync = None
+        self._fade_at = None
         self._skip = True               # retente tout de suite avec la suivante
         if self._cur is None and self._preview_path == tr.path:
             # audition morte au repos (jamais audible) : failover -> fin d'audition propre
@@ -581,6 +672,7 @@ class Engine:
         old = self._cur
         if old is not None: old.kill()
         self._cur = tr; self._nxt = None; self._fade = None; self._skip = False
+        self._fade_at = None              # plan consommé : le suivant sera recalculé
         if tr is not None:
             if tr.path in self._queue:
                 self._queue.remove(tr.path)   # jouée : retirée où qu'elle soit (réordonnancement UI)
@@ -589,6 +681,7 @@ class Engine:
             if via_fade and old is not None:
                 self._ev("ended_fade", {"from": old.path, "to": tr.path})
         elif not self._empty_fired:
+            self._sync = None
             self._empty_fired = True
             self._ev("queue_empty", {})
             self._stop_if_preview()       # fin d'audition via promote(None) : repos
@@ -638,22 +731,30 @@ class Engine:
         if self._nxt is None and self._queue and self._cur is None and self._playing:
             self._open_next()             # pas d'ouverture pendant un fondu de pause
         if cur is not None and cur.a is not None and cur.start is not None:
-            pos = cur.start + cur.consumed / rate
             a = cur.a
-            half = max((a["cue_out"] - a["cue_in"]) / 2.0, 0.0)
+            atp = getattr(cur, "atempo", 1.0) or 1.0
+            pos = cur.start + cur.consumed / rate                 # horloge playback
+            src = cur.start + cur.consumed / rate * atp           # horloge source
+            half = max((a["cue_out"] - a["cue_in"]) / 2.0, 0.0)  # source
             xf = self._xf_len()                 # réglage, ou CUT si courbe "cut"
-            fs = a["cue_out"] - min(xf, half)
+            room = max(a["cue_out"] - src, 0.0) / atp             # playback restant
+            fs = pos + room - min(xf, half / atp)                 # fondu classique (playback)
             if self._nxt is None and self._queue and (self._skip or pos >= fs - PRELOAD):
                 self._open_next()
+            self._upgrade_sync(cur, fs, pos)
             if self._nxt is not None and self._fade is None:
                 if self._skip and self._ready(self._nxt):
-                    self._fade = (t0, min(self._skip_len(), max(a["cue_out"] - pos, TAIL)), True,
+                    self._fade = (t0, min(self._skip_len(), max(room, TAIL)), True,
                                   False, self._xf_curve)
-                elif (not self._skip and pos >= fs and self._ready(self._nxt)
-                      and self._nxt.a is not None):
-                    # fade naturel calé sur la position audio : se termine pile à cue_out
-                    L = min(xf, half, max(a["cue_out"] - pos, TAIL))
-                    if L >= TAIL: self._fade = (pos, L, False, True, self._xf_curve)
+                elif (not self._skip and self._nxt.a is not None
+                      and self._ready(self._nxt)):
+                    fa = self._fade_at
+                    if fa is not None and pos > fa + 0.05:
+                        fa = self._fade_at = None        # raté de > 50 ms : fondu classique
+                    if pos >= (fa if fa is not None else fs):
+                        # fade naturel calé sur la position audio : se termine pile à cue_out
+                        L = min(xf, max(room, TAIL))
+                        if L >= TAIL: self._fade = (pos, L, False, True, self._xf_curve)
             if self._bad(cur) and not cur.corrupt_fired:
                 cur.corrupt_fired = True
                 self._ev("corrupt", {"path": cur.path}); cur.kill()
@@ -688,8 +789,10 @@ class Engine:
             gout, gin = xf_gains(curve, pc)   # sortant / entrant selon la courbe réglée
 
         if cur is not None and cur.a is not None and cur.start is not None:
-            pos = cur.start + cur.consumed / rate
-            room = cur.a["cue_out"] - pos
+            atp = getattr(cur, "atempo", 1.0) or 1.0
+            pos = cur.start + cur.consumed / rate                 # playback
+            src = cur.start + cur.consumed / rate * atp           # source
+            room = max(cur.a["cue_out"] - src, 0.0) / atp         # playback restant
             want = min(MIX, max(int(room * rate + 1e-6), 0))
             seg = self._pull(cur, want)
             k = seg.shape[0]
@@ -697,11 +800,12 @@ class Engine:
                 if not cur.announced:
                     cur.announced = True
                     self._ev("track_started", {"path": cur.path})
-                tps = pos + np.arange(k) / rate      # temps audio des frames consommées
+                tps = pos + np.arange(k) / rate      # temps playback des frames consommées
+                tsrc = src + np.arange(k) / rate * atp
                 if gout is not None:
                     w = gout[:k]
                 elif nxt is None:                    # rampe de fin propre, jamais de coupure à bras
-                    w = np.clip((cur.a["cue_out"] - tps) / TAIL, 0.0, 1.0).astype(np.float32)
+                    w = np.clip((cur.a["cue_out"] - tsrc) / TAIL, 0.0, 1.0).astype(np.float32)
                 else:
                     w = np.ones(k, np.float32)
                 gg = (g[:k] * w).astype(np.float32)
@@ -709,8 +813,10 @@ class Engine:
                     gg *= np.clip((tps - cur.promo) / ENTER, 0.0, 1.0).astype(np.float32)
                 mix[:k] += seg * gg[:, None]
         if nxt is not None and nxt.a is not None and nxt.start is not None and gin is not None:
-            npos = nxt.start + nxt.consumed / rate
-            nroom = nxt.a["cue_out"] - npos
+            natp = getattr(nxt, "atempo", 1.0) or 1.0
+            npos = nxt.start + nxt.consumed / rate               # playback
+            nsrc = nxt.start + nxt.consumed / rate * natp        # source
+            nroom = max(nxt.a["cue_out"] - nsrc, 0.0) / natp
             want2 = min(MIX, max(int(nroom * rate + 1e-6), 0))
             seg2 = self._pull(nxt, want2)
             k2 = seg2.shape[0]
@@ -739,7 +845,8 @@ class Engine:
         # fin naturelle : cue_out atteint (ou stream terminé dans la tolérance de 0.25 s)
         cur = self._cur
         if cur is not None and cur.a is not None and cur.start is not None:
-            pos = cur.start + cur.consumed / rate
+            atp = getattr(cur, "atempo", 1.0) or 1.0
+            pos = cur.start + cur.consumed / rate * atp          # source
             if pos >= cur.a["cue_out"] - END_EPS or (cur.eof and not cur.buf.shape[0] and cur.q.empty()
                                           and cur.reach >= cur.a["cue_out"] - CORRUPT_SLACK):
                 if self._nxt is not None and self._bad(self._nxt):

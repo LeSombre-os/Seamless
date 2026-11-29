@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import state
 
 KEYS = {"queue", "playing", "settings", "bank", "history", "saved_at"}
-AUTO = {"enabled": False, "min": 3, "fill": 10}
+AUTO = {"enabled": False, "min": 3, "fill": 10, "mode": "all"}
 
 
 def test_roundtrip(tmp_path):
@@ -16,8 +16,8 @@ def test_roundtrip(tmp_path):
         "queue": ["/z/a.mp3", "/z/b.flac", "/z/c.wav"],
         "playing": {"path": "/z/b.flac", "pos": 123.4567891},
         "settings": {"crossfade": 7.5, "crossfade_curve": "smooth", "volume": 0.83,
-                     "ducking": True,
-                     "auto_queue": {"enabled": True, "min": 5, "fill": 20}},
+                     "ducking": True, "beat_sync": False,
+                     "auto_queue": {"enabled": True, "min": 5, "fill": 20, "mode": "files"}},
         "bank": ["/z/a.mp3", "/z/b.flac"],
         "history": ["/z/c.wav", "/z/a.mp3"],
     }
@@ -32,6 +32,23 @@ def test_roundtrip(tmp_path):
     assert isinstance(out["saved_at"], str)                 # iso8601 écrit par save()
     assert state.path(d).endswith("state.json")
     assert state.path() == os.path.join("data", "state.json")
+
+
+def test_auto_queue_mode_normalise(tmp_path):
+    """v1.1 (sans mode) -> all ; mode inconnu -> all ; valeur valide conservée."""
+    d = str(tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    Path(state.path(d)).write_text(json.dumps(
+        {"settings": {"auto_queue": {"enabled": True, "min": 4}}}))
+    r = state.load(d)
+    assert r["settings"]["auto_queue"]["mode"] == "all"
+    assert r["settings"]["auto_queue"]["min"] == 4
+    Path(state.path(d)).write_text(json.dumps(
+        {"settings": {"auto_queue": {"mode": "wobble"}}}))
+    assert state.load(d)["settings"]["auto_queue"]["mode"] == "all"
+    Path(state.path(d)).write_text(json.dumps(
+        {"settings": {"auto_queue": {"mode": "folders"}}}))
+    assert state.load(d)["settings"]["auto_queue"]["mode"] == "folders"
 
 
 def test_corrupt_then_empty(tmp_path):
@@ -56,7 +73,8 @@ def test_merge_defaults(tmp_path):
     assert set(r) == KEYS
     assert r["queue"] == [] and r["bank"] == [] and r["history"] == []
     assert r["settings"] == {"crossfade": 8.0, "crossfade_curve": "equal_power",
-                             "volume": 1.0, "ducking": False, "auto_queue": AUTO}
+                             "volume": 1.0, "ducking": False, "beat_sync": True,
+                             "auto_queue": AUTO}
     assert r["playing"]["path"] == "x" and r["playing"]["pos"] == 0.0
 
 
@@ -68,7 +86,8 @@ def test_bounds(tmp_path):
          "playing": {"pos": "nope", "path": 12}}))
     r = state.load(d)                                       # borné EN LECTURE
     assert r["settings"] == {"crossfade": 16.0, "crossfade_curve": "equal_power",
-                             "volume": 0.0, "ducking": False, "auto_queue": AUTO}
+                             "volume": 0.0, "ducking": False, "beat_sync": True,
+                             "auto_queue": AUTO}
     assert r["playing"] == {"path": None, "pos": 0.0}
     assert r["saved_at"] is None                            # défaut faute de timestamp
     Path(state.path(d)).write_text(json.dumps(

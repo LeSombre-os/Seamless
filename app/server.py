@@ -24,8 +24,10 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from . import library
 from . import state as st
 from .engine import Engine, _meta, waveform
+from .prep import Prep
 from .queue_rules import build_queue
 from .ytdl import Downloader
 
@@ -34,6 +36,8 @@ AUDIO_EXT = (".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg")
 SCAN_EXT = AUDIO_EXT + (".webm", ".opus")  # conteneurs yt-dlp bestaudio : la banque doit les voir (§3.3)
 TERM_KEEP = 10.0                                  # s d'affichage d'un job téléchargement fini
 IMPORT_MAX = 200 * 1024 * 1024                    # taille max d'un fichier importé (octets)
+EMPTY_THROTTLE = 60.0                             # s entre deux events autofill_empty
+MODE_LABEL = {"all": "tous", "folders": "dossiers", "files": "sélection"}
 
 
 def _sse(name: str | None, data: dict) -> bytes:
@@ -128,13 +132,19 @@ class Srv:
         self._rows: dict = {}                      # row de tout path connu (banque + file)
         self._term: dict = {}                      # id job -> instant de fin (prune UI)
         self._preview_active = None                # audition en cours: {"path", "real_queue"}
+        self._lib_lock = threading.Lock()          # librairie virtuelle (dossiers/auto-refill)
+        self._lib: dict = library.load(self._data)
+        self._bad: set = set()                     # corrompus de la session (exclus de la file auto)
+        self._empty_at = 0.0                       # throttle de l'event autofill_empty
         self.autofill = None                       # hook posé par build_app (file auto)
         boot = st.load(self._data)                 # historique + réglage auto_queue persistés
         self._history: list = list(boot.get("history") or [])
         self._auto: dict = st.norm_auto_queue((boot.get("settings") or {}).get("auto_queue"))
+        self._beat_sync = True                     # fondu synchronisé (réglage, contrat §2)
         self.engine = Engine(out_factory, data_dir=self._data)
         self.engine.events = self._on_engine       # thread du moteur -> bus SSE
         self.dl = Downloader(self._downloads, self._on_dl)
+        self.prep = Prep(self._data)               # BPM/grilles des prochaines pistes (fond)
         offer = st.offer_restore(self._data)       #offre avant tout autosave
         self._offer = offer or None
         self._resolved = offer is None             # l'autosave écrase state.json après la décision
@@ -148,6 +158,7 @@ class Srv:
             self.engine.set_crossfade_curve(sett.get("crossfade_curve", st.XF_DEFAULT))
             self.engine.set_volume(sett.get("volume", 1.0))
             self.engine.set_duck(bool(sett.get("ducking", False)))
+            self._set_beat_sync(bool(sett.get("beat_sync", True)))
             if q:
                 self.engine.set_queue(q)
                 # set_queue passe par la command queue du mixeur : on attend (borné) qu'il
@@ -155,22 +166,27 @@ class Srv:
                 t0 = time.monotonic()
                 while self.engine.status()["next"] != q and time.monotonic() - t0 < 1.0:
                     time.sleep(0.005)
-        threading.Thread(target=self._scan, daemon=True).start()
+                self._prep_update(q)
+        threading.Thread(target=self._scan, kwargs={"full": True}, daemon=True).start()
         threading.Thread(target=self._autosave, daemon=True).start()
         atexit.register(self._shutdown)
 
     # ---------------- banque --------------------------------------------
-    def _scan(self, dirs=None) -> None:
+    def _scan(self, dirs=None, full=False) -> None:
         """Scan récursif fatiguant : ffprobe des seuls paths inconnus — thread de fond.
 
         Sérialisé (`_scan_lock`) : boot, fin de download et import peuvent demander un
         scan en même temps ; sans verrou, deux walks ffprobaient les mêmes fichiers.
         Les rows connues sont réutilisées (un re-scan ne re-ffprobe pas 745 fichiers).
+        `full` (toutes les racines parcourues) : reconcile complet -> les nouveaux
+        paths sont rattachés à un orphelin de même (taille, mtime), les disparus
+        deviennent orphelins. Les scans partiels ajoutent seulement (§5).
         """
+        full = bool(full) and dirs is None
         with self._scan_lock:
             with self._lock:
                 known = dict(self._bank)
-            rows = {}
+            rows, stats = {}, {}
             for d in set(dirs if dirs is not None else self._music + [self._downloads]):
                 try:
                     for root, _dirs, files in os.walk(d):
@@ -185,22 +201,120 @@ class Srv:
                                      "dur": m["duration"] or 0.0,
                                      "source": "downloads" if p.startswith(self._downloads) else "music"}
                             rows[p] = r
+                            try:
+                                s = os.stat(p)
+                            except OSError:
+                                continue
+                            stats[p] = {"path": p, "size": int(s.st_size),
+                                        "mtime": float(s.st_mtime)}
                 except Exception:
                     pass                                    # dir effacée pendant le scan -> suite
-            if not rows:
+            if rows:
+                with self._lock:
+                    # `exists` au merge : un scan lancé avant un bank/clear ne ressuscite pas
+                    # les fichiers supprimés entre-temps.
+                    self._bank = {p: r for p, r in self._bank.items() if os.path.exists(p)}
+                    rows = {p: r for p, r in rows.items() if os.path.exists(p)}
+                    self._bank.update(rows)
+                    self._rows.update(rows)
+                stats = {p: v for p, v in stats.items() if p in rows}
+            if not stats and not full:
                 return
-            with self._lock:
-                # `exists` au merge : un scan lancé avant un bank/clear ne ressuscite pas
-                # les fichiers supprimés entre-temps.
-                self._bank = {p: r for p, r in self._bank.items() if os.path.exists(p)}
-                rows = {p: r for p, r in rows.items() if os.path.exists(p)}
-                self._bank.update(rows)
-                self._rows.update(rows)
+            with self._lib_lock:
+                old_m = {p: ((self._lib.get("tracks") or {}).get(p) or {}).get("mtime")
+                         for p in stats}
+                library.reconcile(self._lib, list(stats.values()), full=full)
+                library.save(self._lib, self._data)
+            for p, v in stats.items():              # fichier remplacé : plus « corrompu »
+                if p in self._bad and old_m.get(p) != v["mtime"]:
+                    self._bad.discard(p)
 
-    def _scan_async(self, dirs=None) -> None:
+    def _scan_async(self, dirs=None, full=False) -> None:
         """Scan de fond non bloquant (fin de download, import, bank/clear)."""
-        threading.Thread(target=self._scan, args=(dirs,), daemon=True,
-                         name="seamless-scan").start()
+        threading.Thread(target=self._scan, kwargs={"dirs": dirs, "full": full},
+                         daemon=True, name="seamless-scan").start()
+
+    # ---------------- librairie virtuelle / éligibilité -------------------
+    def _set_beat_sync(self, on: bool) -> None:
+        """Réglage beat_sync : état serveur + moteur (moteur livré en parallèle)."""
+        self._beat_sync = bool(on)
+        fn = getattr(self.engine, "set_beat_sync", None)
+        if fn is not None:
+            try:
+                fn(self._beat_sync)
+            except Exception:
+                pass
+
+    def _prep_update(self, queue=None) -> None:
+        """Pré-analyse de fond des prochaines pistes (jamais bloquant)."""
+        try:
+            s = self.engine.status()
+            q = list(s["next"] if queue is None else queue)
+            self.prep.update(s.get("path"), q)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _folder_map(folders) -> dict:
+        return {f.get("id"): f for f in (folders or []) if isinstance(f, dict)}
+
+    def _folders_payload(self, bank=None) -> list[dict]:
+        """Dossiers v1.2 + nombre de morceaux de la banque dans chacun."""
+        if bank is None:
+            with self._lock:
+                bank = list(self._bank.values())
+        with self._lib_lock:
+            fl = library.folders(self._lib)
+            metas = {r["path"]: library.meta(self._lib, r["path"]) for r in bank}
+        counts: dict = {}
+        for m in metas.values():
+            fid = (m or {}).get("folder") or library.GENERAL
+            counts[fid] = counts.get(fid, 0) + 1
+        return [{**f, "count": counts.get(f.get("id"), 0)} for f in fl]
+
+    def _eligible(self, path, meta, fmap, mode) -> bool:
+        """Présent, non corrompu, et retenu par le mode : all / folders / files (§5)."""
+        if path in self._bad or not os.path.exists(path):
+            return False
+        af = (meta or {}).get("autofill")
+        if mode == "files":
+            return af is True
+        if mode == "folders":
+            f = fmap.get((meta or {}).get("folder") or library.GENERAL) or {}
+            return bool(f.get("autofill")) and af is not False
+        return af is not False
+
+    def _eligible_rows(self) -> list[dict]:
+        """Rows de la banque éligibles au remplissage auto (copie sous locks)."""
+        with self._lock:
+            rows = [r for r in self._bank.values() if os.path.exists(r["path"])]
+        with self._lib_lock:
+            fmap = self._folder_map(library.folders(self._lib))
+            metas = {r["path"]: library.meta(self._lib, r["path"]) for r in rows}
+            mode = self._auto.get("mode", "all")
+        return [r for r in rows if self._eligible(r["path"], metas.get(r["path"]), fmap, mode)]
+
+    def _bpm_map(self, rows) -> dict:
+        """{path: bpm} des rows déjà pré-analysées (RAM pure : aucun ffmpeg ici)."""
+        out = {}
+        for r in rows:
+            i = self.prep.info(r["path"])
+            if i and i.get("bpm"):
+                out[r["path"]] = float(i["bpm"])
+        return out
+
+    def _forget_lib(self, gone) -> None:
+        """Suppression volontaire (bank/clear|remove) : aucune entrée fantôme ni orphelin."""
+        gone = set(gone or ())
+        if not gone:
+            return
+        with self._lib_lock:
+            for key in ("tracks", "orphans"):
+                d = self._lib.get(key)
+                if isinstance(d, dict):
+                    for p in [p for p in d if os.path.realpath(p) in gone]:
+                        d.pop(p, None)
+            library.save(self._lib, self._data)
 
     def _in_roots(self, p: str) -> bool:
         """Vrai si `p` est sous un dossier musique ou downloads/ (realpath, anti-traversée)."""
@@ -317,6 +431,10 @@ class Srv:
     def _on_engine(self, name, data):
         if name == "track_started" and not self._preview_active:
             self.push_history(data.get("path"))         # une audition ne salit pas l'historique
+        if name == "corrupt" and isinstance(data.get("path"), str):
+            self._bad.add(data["path"])                 # exclu de l'auto-file (session)
+        if name in ("track_started", "skip", "queue_empty"):
+            self._prep_update()
         if name == "queue_empty" and self._preview_active:
             qa = self._preview_active               # audition finie naturellement :
             self._preview_active = None             # vraie file restaurée, moteur au repos
@@ -348,21 +466,47 @@ class Srv:
 
     # ---------------- snapshot / save --------------------------------------
     def snapshot(self) -> dict:
-        """Tout l'état UI en 1 réponse (forme contractuelle app/static)."""
+        """Tout l'état UI en 1 réponse (forme contractuelle app/static v1.2)."""
         s = self.engine.status()
         playing = None
         if s["path"]:
+            info = self.prep.info(s["path"]) or {}
             playing = {"path": s["path"], "pos": s["pos"], "dur": s["dur"],
                        "fading": s["fading"], "playing": s["playing"],
-                       "incoming": s["incoming"]}     # piste entrante pendant un crossfade
+                       "incoming": s["incoming"],     # piste entrante pendant un crossfade
+                       "sync": s.get("sync"), "bpm": info.get("bpm")}
         settings = {"crossfade": s["crossfade"], "crossfade_curve": s["crossfade_curve"],
                     "volume": s["volume"], "ducking": s["ducking"],
-                    "auto_queue": dict(self._auto)}
-        bq = [self._track(p) for p in s["next"]]
+                    "beat_sync": self._beat_sync, "auto_queue": dict(self._auto)}
         now = time.monotonic()
         with self._lock:
-            bank = [r for r in self._bank.values() if os.path.exists(r["path"])]
+            bank = [dict(r) for r in self._bank.values() if os.path.exists(r["path"])]
             term = dict(self._term)
+        mode = self._auto.get("mode", "all")
+        with self._lib_lock:
+            fmap = self._folder_map(library.folders(self._lib))
+            metas = {r["path"]: library.meta(self._lib, r["path"]) for r in bank}
+        for r in bank:
+            m = metas.get(r["path"]) or {}
+            fid = m.get("folder") or library.GENERAL
+            f = fmap.get(fid) or {}
+            r["folder"] = fid
+            r["folder_name"] = f.get("name") or "Général"
+            r["autofill"] = m.get("autofill")
+            r["eligible"] = self._eligible(r["path"], m, fmap, mode)
+        folders = self._folders_payload(bank)
+        auto_eligible = sum(1 for r in bank if r.get("eligible"))
+        prev, bq = s["path"], []
+        for p in s["next"]:
+            row = dict(self._track(p))
+            i = self.prep.info(p) or {}
+            if i.get("bpm"):
+                row["bpm"] = round(float(i["bpm"]), 1)
+            tr = self.prep.transition(prev, p)
+            if tr:
+                row["sync"] = {"ok": tr["ok"], "stretch": tr["stretch"]}
+            bq.append(row)
+            prev = p
         downloading = []
         for j in self.dl.jobs():
             if j["status"] in ("done", "error") and now - term.get(j["id"], now) > TERM_KEEP:
@@ -374,6 +518,7 @@ class Srv:
         qa = self._preview_active
         return {"playing": playing, "queue": bq, "bank": bank, "downloading": downloading,
                 "settings": settings, "restore_offer": self._offer,
+                "folders": folders, "auto_eligible": auto_eligible,
                 "history": self.history(),
                 "preview": {"path": qa["path"]} if qa else None}
 
@@ -392,6 +537,7 @@ class Srv:
                      "settings": {"crossfade": s["crossfade"],
                                   "crossfade_curve": s["crossfade_curve"],
                                   "volume": s["volume"], "ducking": s["ducking"],
+                                  "beat_sync": self._beat_sync,
                                   "auto_queue": dict(self._auto)},
                      "history": hist,
                      "bank": bank}, self._data)
@@ -414,6 +560,10 @@ class Srv:
         # (close() concurrent de write() = risque writei->handle fermé ; Version 2: engine.close())
         try:
             self.dl.shutdown()
+        except Exception:
+            pass
+        try:
+            self.prep.shutdown()
         except Exception:
             pass
 
@@ -459,18 +609,31 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
             srv.engine.requeue(paths, start=start)
         else:
             srv.engine.set_queue(paths)
+        srv._prep_update(paths)
 
     def autofill(queue=None) -> int:
         """Re-remplit la file si auto_queue actif et file à venir < min (jamais en
-        audition). `queue` : file de référence si l'appelant vient de la calculer."""
+        audition). Périmètre : mode all/folders/files de la librairie virtuelle."""
         a = srv._auto
         if not a["enabled"] or srv._preview_active:
             return 0
         q = qbase() if queue is None else list(queue)
         if len(q) >= a["min"]:
             return 0
-        new = build_queue(srv.bank_rows(), a["fill"], queue_paths=q,
-                          history=srv.history())
+        rows = srv._eligible_rows()
+        mode = a.get("mode", "all")
+        if not rows:
+            now = time.monotonic()
+            if now - srv._empty_at >= EMPTY_THROTTLE:
+                srv._empty_at = now
+                srv._pub("autofill_empty", {
+                    "mode": mode,
+                    "reason": "aucun morceau éligible (mode " + MODE_LABEL.get(mode, mode) + ")"})
+            return 0
+        cur = q[-1] if q else srv.engine.status().get("path")
+        new = build_queue(rows, a["fill"], queue_paths=q, history=srv.history(),
+                          current=cur, bpm_map=srv._bpm_map(rows),
+                          beat_sync=srv._beat_sync)
         if not new:
             return 0
         for p in new:
@@ -585,17 +748,80 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
                 return err("crossfade_curve invalide")
             srv.engine.set_crossfade_curve(c)
             out["crossfade_curve"] = c
+        if "beat_sync" in b:
+            x = b.get("beat_sync")
+            if not isinstance(x, bool):
+                return err("beat_sync: booléen attendu")
+            srv._set_beat_sync(x)
+            out["beat_sync"] = x
         if "auto_queue" in b:
-            if not isinstance(b.get("auto_queue"), dict):
+            aq = b.get("auto_queue")
+            if not isinstance(aq, dict):
                 return err("auto_queue: objet attendu")
-            srv._auto = st.norm_auto_queue(b["auto_queue"], srv._auto)   # fusion partielle
+            if "mode" in aq and aq.get("mode") not in st.AUTO_MODES:
+                return err("auto_queue.mode invalide (all/folders/files)")
+            srv._auto = st.norm_auto_queue(aq, srv._auto)   # fusion partielle
             out["auto_queue"] = dict(srv._auto)
         if not out:
-            return err("crossfade, crossfade_curve ou auto_queue attendu")
+            return err("crossfade, crossfade_curve, beat_sync ou auto_queue attendu")
         srv.save()
-        if "auto_queue" in out:
+        if "auto_queue" in out and autofill:
             autofill()                      # activé -> remplit tout de suite si sous le seuil
         return out
+
+    @app.post("/api/library")
+    async def api_library(req: Request):
+        """Dossiers virtuels + auto-refill granulaire (aucun fichier déplacé)."""
+        b = await _body(req)
+        act = b.get("action")
+        paths = b.get("paths")
+        ps = [p for p in paths if isinstance(p, str) and p] if isinstance(paths, list) else []
+        changed = False
+        with srv._lib_lock:
+            lib = srv._lib
+            if act == "create_folder":
+                r = library.create_folder(lib, b.get("name"))
+            elif act == "rename_folder":
+                r = library.rename_folder(lib, b.get("id"), b.get("name"))
+            elif act == "delete_folder":
+                r = library.delete_folder(lib, b.get("id"))
+            elif act == "assign":
+                fid = b.get("folder")
+                if fid not in {f["id"] for f in library.folders(lib)}:
+                    return err("dossier inconnu")
+                r = library.assign(lib, ps, fid) if ps else "paths: liste non vide attendue"
+                changed = True
+            elif act == "folder_autofill":
+                en = b.get("enabled")
+                if not isinstance(en, bool):
+                    return err("enabled: booléen attendu")
+                r = library.set_folder_autofill(lib, b.get("id"), en)
+                if r is False:
+                    return err("dossier inconnu")
+                changed = True
+            elif act == "track_autofill":
+                v = b.get("value", "manquant")
+                if not ps:
+                    r = "paths: liste non vide attendue"
+                elif v not in (True, False, None):
+                    r = "value: true, false ou null attendu"
+                else:
+                    r = library.set_track_autofill(lib, ps, v)
+                    changed = True
+            else:
+                return err("action inconnue")
+            if isinstance(r, str):
+                return err(r)
+            library.save(lib, srv._data)
+        try:
+            for p in ps:
+                srv._track(p)               # rows prêtes pour l'UI
+        except Exception:
+            pass
+        srv.save()
+        if changed and autofill:
+            autofill()                      # dossier/sélection vide : event throttlé côté autofill
+        return {"ok": True, "folders": srv._folders_payload()}
 
     @app.post("/api/queue")
     async def api_queue(req: Request):
@@ -620,9 +846,16 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
             return err("count 1..50 attendu")
         n = int(min(max(float(c), 1), 50))
         replace = b.get("replace") is True
+        mode = srv._auto.get("mode", "all")
+        rows = srv._eligible_rows()
+        if not rows:
+            return err("aucun morceau éligible (mode " + MODE_LABEL.get(mode, mode) + ")")
         cur = qbase()                               # file à venir = hors morceau en cours
         skip = () if replace else cur               # replace : on repart de toute la banque
-        new = build_queue(srv.bank_rows(), n, queue_paths=skip, history=srv.history())
+        cur_track = (cur[-1] if cur else None) or srv.engine.status().get("path")
+        new = build_queue(rows, n, queue_paths=skip, history=srv.history(),
+                          current=cur_track, bpm_map=srv._bpm_map(rows),
+                          beat_sync=srv._beat_sync)
         if not new:
             return err("aucun morceau disponible (banque vide ou tout est déjà en file)")
         await run_in_threadpool(lambda: [srv._track(q) for q in new])
@@ -690,6 +923,7 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
                 srv._rows = {p: r for p, r in srv._rows.items()
                              if os.path.realpath(p) not in gone}
                 srv._history = [p for p in srv._history if os.path.realpath(p) not in gone]
+            srv._forget_lib(gone)               # suppression volontaire : pas d'orphelin
         s = srv.engine.status()
         qa = srv._preview_active
         if qa:                                      # audition en cours : on ne la casse pas
@@ -802,11 +1036,13 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
         srv.engine.set_crossfade_curve(sett.get("crossfade_curve", st.XF_DEFAULT))
         srv.engine.set_volume(sett.get("volume", 1.0))
         srv.engine.set_duck(bool(sett.get("ducking", False)))
+        srv._set_beat_sync(bool(sett.get("beat_sync", True)))
         srv._auto = st.norm_auto_queue(sett.get("auto_queue"))
         if conf and offer and isinstance(offer.get("playing"), dict) and offer["playing"].get("path"):
             path_p = offer["playing"]["path"]
             paths = [path_p] + [p for p in offer.get("queue") or [] if isinstance(p, str)]
             srv.engine.set_queue(paths)
+            srv._prep_update(paths)
             try:
                 srv.engine.set_position(float(offer["playing"].get("pos") or 0.0))
             except (TypeError, ValueError):
@@ -818,6 +1054,7 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
         q = [p for p in (offer or {}).get("queue") or [] if isinstance(p, str)]
         if q:
             srv.engine.set_queue(q)
+            srv._prep_update(q)
 
             def _wait_taken():                          # la file passe par la queue du mixeur
                 t0 = time.monotonic()

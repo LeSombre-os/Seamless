@@ -171,16 +171,25 @@ def test_state_shape(tmp_path):
                                 .get("bank", [])) >= 2), "scan de la banque"
     s = js(app, "GET", "/api/state")[1]
     assert isinstance(s, dict)
-    assert set(("playing", "queue", "bank", "downloading", "settings", "restore_offer")) <= set(s)
+    assert set(("playing", "queue", "bank", "downloading", "settings", "restore_offer",
+                "folders", "auto_eligible")) <= set(s)
     assert s["playing"] is None                      # rien de lancé -> tranche null
     assert s["downloading"] == []                    # -> liste vide
     assert set(s["settings"]) == {"crossfade", "crossfade_curve", "volume",
-                                  "ducking", "auto_queue"}
+                                  "ducking", "beat_sync", "auto_queue"}
     assert s["settings"]["crossfade_curve"] == "equal_power"
-    assert s["settings"]["auto_queue"] == {"enabled": False, "min": 3, "fill": 10}
+    assert s["settings"]["beat_sync"] is True
+    assert s["settings"]["auto_queue"] == {"enabled": False, "min": 3, "fill": 10,
+                                           "mode": "all"}
     assert s["history"] == []                        # rien joué -> historique vide
+    assert s["auto_eligible"] == len(s["bank"])      # tout éligible par défaut
+    general = next(f for f in s["folders"] if f["id"] == "general")
+    assert general["count"] == len(s["bank"]) and general["autofill"] is True
     row = next(r for r in s["bank"] if r["path"] == pa)
-    assert set(row) == {"path", "title", "artist", "dur", "source"}
+    assert set(row) == {"path", "title", "artist", "dur", "source",
+                        "folder", "folder_name", "autofill", "eligible"}
+    assert row["folder"] == "general" and row["folder_name"] == "Général"
+    assert row["autofill"] is None and row["eligible"] is True
     assert row["dur"] > 2.0 and row["source"] == "music" and row["title"] == "a"
     assert next(r for r in s["bank"] if r["path"] == dfl)["source"] == "downloads"
     st, data = api(app, "GET", "/")                  # cache-bust : assets versionnés
@@ -379,8 +388,9 @@ def test_autosave_mutation(tmp_path):
     data = json.load(open(stf))
     assert data["queue"] == [pa]                     # mutation -> autosave immédiat
     assert data["settings"] == {"crossfade": 6.5, "crossfade_curve": "equal_power",
-                               "volume": 0.2, "ducking": False,
-                               "auto_queue": {"enabled": False, "min": 3, "fill": 10}}
+                               "volume": 0.2, "ducking": False, "beat_sync": True,
+                               "auto_queue": {"enabled": False, "min": 3, "fill": 10,
+                                              "mode": "all"}}
     assert data["history"] == []                     # rien joué
     assert data["playing"]["path"] is None           # rien en lecture (SCHEMA normalise le dict)
     assert isinstance(data["saved_at"], str)
@@ -633,7 +643,8 @@ def test_restore_no_offer_keeps_settings(tmp_path):
     assert st == 200 and r.get("error") == "no_offer"
     s = js(app, "GET", "/api/state")[1]
     assert s["settings"]["crossfade"] == 6.0 and s["settings"]["volume"] == 0.35
-    assert s["settings"]["auto_queue"] == {"enabled": True, "min": 2, "fill": 10}
+    assert s["settings"]["auto_queue"] == {"enabled": True, "min": 2, "fill": 10,
+                                           "mode": "all"}
     stf = tmp_path / "data" / "state.json"
     assert wait_for(lambda: stf.exists() and
                     json.load(open(stf))["settings"]["volume"] == 0.35), "persisté"
@@ -681,12 +692,13 @@ def test_settings_auto_queue(tmp_path):
     app, _p, _mdir, _ddir, _dfl = app_for(tmp_path, files=1)
     st, r = js(app, "POST", "/api/settings",
                {"auto_queue": {"enabled": True, "min": 2, "fill": 5}})
-    assert st == 200 and r["auto_queue"] == {"enabled": True, "min": 2, "fill": 5}
+    assert st == 200 and r["auto_queue"] == {"enabled": True, "min": 2, "fill": 5,
+                                             "mode": "all"}
     assert wait_for(lambda: settings_of(app).get("auto_queue")
-                    == {"enabled": True, "min": 2, "fill": 5})
+                    == {"enabled": True, "min": 2, "fill": 5, "mode": "all"})
     js(app, "POST", "/api/settings", {"auto_queue": {"min": -5, "fill": 999}})
     a = settings_of(app)["auto_queue"]                       # borné + fusion partielle
-    assert a == {"enabled": True, "min": 0, "fill": 50}
+    assert a == {"enabled": True, "min": 0, "fill": 50, "mode": "all"}
     st, r = js(app, "POST", "/api/settings", {"crossfade": 7})
     assert st == 200 and r == {"crossfade": 7.0}
     st, r = js(app, "POST", "/api/settings", {})
@@ -871,3 +883,152 @@ def test_quit_saves_and_exits(tmp_path, monkeypatch):
     assert calls == [0]
     assert json.load(open(stf))["queue"] == [pa]      # save immédiat avant la sortie
     assert not pid.exists()
+
+
+# ---------------- v1.2 : dossiers virtuels + auto-refill granulaire --------------
+def _lib(app, **body):
+    return js(app, "POST", "/api/library", body)
+
+
+def _folder_named(folders, name):
+    return next((f for f in folders or [] if f.get("name") == name), None)
+
+
+def _bank_row(app, path):
+    s = js(app, "GET", "/api/state")[1] or {}
+    return next((r for r in s.get("bank", []) if r["path"] == path), None)
+
+
+def test_library_folders_crud(tmp_path):
+    app, (pa, pb), *_ = app_for(tmp_path, files=2)
+    assert wait_for(lambda: len((js(app, "GET", "/api/state")[1] or {})
+                                .get("bank", [])) >= 3), "scan"
+    st, r = _lib(app, action="create_folder", name="Chill")
+    assert st == 200 and r["ok"] and _folder_named(r["folders"], "Chill")
+    fid = _folder_named(r["folders"], "Chill")["id"]
+    assert _folder_named(r["folders"], "Chill")["autofill"] is True
+    assert _folder_named(r["folders"], "Chill")["count"] == 0
+
+    st, r = _lib(app, action="create_folder", name="chill")       # doublon casse-insensible
+    assert st == 400 and "error" in r
+    st, r = _lib(app, action="rename_folder", id=fid, name="Calme")
+    assert st == 200 and _folder_named(r["folders"], "Calme")
+
+    st, r = _lib(app, action="assign", paths=[pa], folder=fid)
+    assert st == 200 and r["ok"]
+    row = _bank_row(app, pa)
+    assert row and row["folder"] == fid and row["folder_name"] == "Calme"
+    assert _folder_named(js(app, "GET", "/api/state")[1]["folders"], "Calme")["count"] == 1
+
+    st, r = _lib(app, action="delete_folder", id=fid)
+    assert st == 200 and r["ok"]
+    assert _bank_row(app, pa)["folder"] == "general"              # réassigné
+    st, r = _lib(app, action="delete_folder", id="general")
+    assert st == 400 and "indestructible" in r["error"]
+    st, r = _lib(app, action="assign", paths=[pa], folder="f_inconnu")
+    assert st == 400
+    st, r = _lib(app, action="nope")
+    assert st == 400
+
+
+def test_auto_refill_files_mode(tmp_path):
+    """Mode « sélection » : seuls les fichiers marqués True sont éligibles."""
+    app, (pa, pb), *_ = app_for(tmp_path, files=2)
+    assert wait_for(lambda: len((js(app, "GET", "/api/state")[1] or {})
+                                .get("bank", [])) >= 3), "scan"
+    st, r = js(app, "POST", "/api/settings",
+               {"auto_queue": {"enabled": True, "min": 0, "fill": 5, "mode": "files"}})
+    assert st == 200 and r["auto_queue"]["mode"] == "files"
+    s = js(app, "GET", "/api/state")[1]
+    assert s["auto_eligible"] == 0                                # aucun coché
+    st, r = js(app, "POST", "/api/queue/auto", {"count": 5})
+    assert st == 400 and "aucun morceau éligible" in r["error"]
+
+    st, r = _lib(app, action="track_autofill", paths=[pb], value=True)
+    assert st == 200
+    assert _bank_row(app, pb)["eligible"] is True
+    assert _bank_row(app, pa)["eligible"] is False
+    st, r = js(app, "POST", "/api/queue/auto", {"count": 5})
+    assert st == 200 and r["added"] == 1                          # pb seulement
+    assert wait_for(lambda: qpaths(js(app, "GET", "/api/state")[1]) == [pb])
+
+    st, r = _lib(app, action="track_autofill", paths=[pb], value=False)
+    assert _bank_row(app, pb)["eligible"] is False
+    st, r = _lib(app, action="track_autofill", paths=[pb], value=None)   # hérite du dossier
+    assert _bank_row(app, pb)["autofill"] is None
+
+
+def test_auto_refill_folders_mode(tmp_path):
+    """Mode « dossiers » : dossier actif + fichier non désactivé."""
+    app, (pa, pb), *_ = app_for(tmp_path, files=2)
+    assert wait_for(lambda: len((js(app, "GET", "/api/state")[1] or {})
+                                .get("bank", [])) >= 3), "scan"
+    st, r = _lib(app, action="create_folder", name="Set")
+    fid = _folder_named(r["folders"], "Set")["id"]
+    _lib(app, action="assign", paths=[pa], folder=fid)
+    _lib(app, action="folder_autofill", id="general", enabled=False)
+    st, r = js(app, "POST", "/api/settings",
+               {"auto_queue": {"enabled": True, "min": 0, "fill": 5, "mode": "folders"}})
+    assert st == 200
+    s = js(app, "GET", "/api/state")[1]
+    assert s["auto_eligible"] == 1                                # pa (dossier Set actif)
+    assert _bank_row(app, pa)["eligible"] is True
+    assert _bank_row(app, pb)["eligible"] is False                # général désactivé
+    st, r = js(app, "POST", "/api/queue/auto", {"count": 5})
+    assert st == 200 and r["added"] == 1
+    assert wait_for(lambda: qpaths(js(app, "GET", "/api/state")[1]) == [pa])
+
+    _lib(app, action="track_autofill", paths=[pa], value=False)   # override fichier
+    assert _bank_row(app, pa)["eligible"] is False
+    st, r = js(app, "POST", "/api/queue/auto", {"count": 5})
+    assert st == 400
+
+
+def test_auto_refill_ignores_missing_and_corrupt(tmp_path):
+    app, (pa, pb), *_ = app_for(tmp_path, files=2)
+    assert wait_for(lambda: len((js(app, "GET", "/api/state")[1] or {})
+                                .get("bank", [])) >= 3), "scan"
+    srv = srv_of(app)
+    srv._bad.add(pb)                                              # corrompu signalé
+    assert _bank_row(app, pb)["eligible"] is False
+    os.unlink(pa)                                                 # disparu du disque
+    assert _bank_row(app, pa) is None                             # filtré du snapshot
+    st, r = js(app, "POST", "/api/queue/auto", {"count": 5})
+    assert st == 200                                              # reste le download
+    assert wait_for(lambda: pb not in qpaths(js(app, "GET", "/api/state")[1]))
+
+
+def test_settings_beat_sync_and_mode_validation(tmp_path):
+    app, *_ = app_for(tmp_path, files=1)
+    st, r = js(app, "POST", "/api/settings", {"beat_sync": "oui"})
+    assert st == 400 and "error" in r
+    st, r = js(app, "POST", "/api/settings", {"beat_sync": False})
+    assert st == 200 and r == {"beat_sync": False}
+    assert wait_for(lambda: settings_of(app).get("beat_sync") is False)
+    st, r = js(app, "POST", "/api/settings", {"auto_queue": {"mode": "wobble"}})
+    assert st == 400 and "error" in r
+    st, r = js(app, "POST", "/api/settings", {"auto_queue": {"mode": "folders"}})
+    assert st == 200 and r["auto_queue"]["mode"] == "folders"
+    stf = tmp_path / "data" / "state.json"
+    assert wait_for(lambda: stf.exists() and
+                    json.load(open(stf))["settings"]["beat_sync"] is False
+                    and json.load(open(stf))["settings"]["auto_queue"]["mode"] == "folders"), "persisté"
+
+
+def test_autofill_empty_event_throttled(tmp_path):
+    """Aucun éligible : l'event n'est publié qu'une fois par fenêtre de 60 s."""
+    app, *_ = app_for(tmp_path, files=1)
+    srv = srv_of(app)
+    srv._auto["enabled"] = True
+    srv._auto["min"] = 99
+    srv._auto["mode"] = "files"                                   # aucun fichier coché
+    srv._empty_at = 0.0
+    events = []
+    real = srv._pub
+    srv._pub = lambda name, data, named=True: (events.append(name), real(name, data, named))
+    try:
+        srv.autofill([])
+        srv.autofill([])
+    finally:
+        srv._pub = real
+    assert events.count("autofill_empty") == 1

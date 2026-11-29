@@ -162,3 +162,93 @@ def requeue(self, paths: list[str], start=False, cut=False) -> None
 - `POST /api/import` (multipart `files[]`) → `{"ok": true, "added": n, "skipped": m}` : extensions audio du contrat uniquement (mp3/wav/flac/m4a/aac/ogg, 400 sinon), max 200 Mo/fichier, destination `downloads/imports/` (collisions `-1`), banque re-scannée (scan récursif). Dédup par contenu (taille puis SHA-256) : un fichier byte-identique déjà présent dans `downloads/` n'est pas recopié (`skipped`), seul `added` compte les copies. Parseur multipart maison (`python-multipart` absent ; UploadFile natif si le paquet arrive un jour).
 - `GET /api/state` : + `"preview": {"path"} | null` ; **`Cache-Control: no-store` sur toutes les réponses** (API + static).
 - UI (U1) : platine en haut, file et banque côte à côte en dessous ; clic simple banque = insérer après le titre courant ; boutons `▶`/`⏸` (transport), `＋ Importer` (banque), `Remplir`/`Vider` (file), `Vider imports` (`downloads/`), `Tout couper` (arrêt serveur compris) ; dblclick = audition ; drop-zone OS + `＋ Importer` → `/api/import` ; badge ÉCOUTE sur `state.preview`.
+
+## Addendum v1.2 (2026-11-29) — beat sync, dossiers virtuels, auto-refill
+
+Les contrats ci-dessus restent valables. Cet addendum **ajoute** ; en cas de doute, l'ancien comportement est le repli.
+
+### 1. Contrat beats / prep (`app/beats.py`, `app/prep.py`)
+
+| Élément | Contrat |
+|---|---|
+| Analyse | BPM + grille calculés par enveloppe RMS à 100 Hz, **numpy seul** ; `librosa` interdit (jamais importé) |
+| Cache | RAM + `data/beats.json` ; une piste analysée n'est pas ré-analysée au boot |
+| `plan_sync(...)` | Renvoie `{fade_start, start, atempo, stretch, bpm_out, bpm_in}` **uniquement** si écart BPM ≤ **8 %** et confiance ≥ **0,25** ; sinon `None` |
+| `app/prep.py` | Thread **daemon** ; pré-analyse la piste courante + les **4 prochaines** ; ne bloque **jamais** la lecture ni une requête HTTP |
+| Panne d'analyse | Exception avalée, piste marquée non analysable ; le mix continue en crossfade |
+
+`plan_sync` est une fonction pure : pas d'effet de bord, pas d'accès réseau, pas de mutation d'état. Un plan `None` n'est pas une erreur.
+
+### 2. Contrat beat sync et repli
+
+- `settings.beat_sync` (bool, défaut `True`) ; bouton **BEAT SYNC** dans la platine ; modifiable via `POST /api/settings`.
+- Sync = `atempo` ffmpeg appliqué à la **piste entrante** (pas à la sortante), aligné sur le BPM de la piste jouée.
+- **BPM effectif = BPM source × atempo** ; il est publié dans l'état et sert de référence pour l'enchaînement suivant.
+- La piste **reste étirée après promotion** (aucun retour au tempo d'origine en cours de lecture) : le tempo entendu est le tempo affiché.
+- Repli **crossfade classique**, sans erreur ni silence, si :
+  - écart BPM > 8 % (pistes divergentes) ;
+  - BPM non détecté / confiance < 0,25 ;
+  - qualité d'analyse insuffisante ou plan indisponible ;
+  - `beat_sync = false`.
+- Le repli est silencieux côté UI (pas de modale) ; l'état expose `sync: false`.
+
+### 3. Contrat dossiers virtuels + auto-refill (`app/library.py`)
+
+**Dossiers virtuels** — métadonnées dans `data/library.json` :
+
+- Créer / renommer / supprimer / assigner une piste à un dossier : **aucun fichier déplacé, renommé ou supprimé**.
+- La musique est montée **en lecture seule** : l'app ne réécrit jamais un fichier audio ni ses tags.
+- `reconcile` / orphelins : un fichier absent de la banque est **exclu** des vues et de la lecture, mais ses **métadonnées sont conservées** (retour si le fichier réapparaît).
+- Retrait d'une banque (`--music-dir`, `SEAMLESS_MUSIC_DIR`, `downloads/`) → purge des entrées de bibliothèque correspondantes, sans toucher aux autres banques.
+
+**Auto-refill** — `auto_queue.mode` :
+
+| Mode | Comportement |
+|---|---|
+| `all` | Toute la banque est éligible (défaut, comportement historique) |
+| `folders` | Seules les pistes des dossiers marqués **auto-refill** sont éligibles |
+| `files` | Seules les pistes marquées auto-refill **au niveau fichier** sont éligibles |
+
+- Override par fichier : `hériter` (suit le dossier + le mode) / `activer` / `désactiver` (prime sur tout).
+- Éligibilité (`auto_eligible`) exclut toujours : pistes **corrompues ou absentes**, doublons (anti-doublon), contraintes d'**espacement artiste**, **historique** récent, et contraintes **beatmatch** (BPM compatible si beat sync actif).
+- Le refill ne remplit que la **fin de file** ; il n'interrompt jamais la piste en cours.
+
+### 4. Contrat API (additions)
+
+`POST /api/library` — corps `{"action": ...}` :
+
+| Action | Paramètres | Effet |
+|---|---|---|
+| `create_folder` | `name` | Crée un dossier (1–40 car., nom unique, id stable `f_<hex>`, auto-refill `True`) |
+| `rename_folder` | `id`, `name` | Renomme (id inchangé) |
+| `delete_folder` | `id` | Supprime le dossier (jamais `general`) ; ses pistes repassent dans « Général » |
+| `assign` | `paths` (liste non vide), `folder` (id existant) | Assigne les pistes ; pour désassigner, viser `general` |
+| `folder_autofill` | `id`, `enabled` (bool) | Auto-refill du dossier (mode `folders`) |
+| `track_autofill` | `paths`, `value` ∈ `true`/`false`/`null` | Override par fichier (`null` = hériter) |
+
+Réponse `{"ok": true, "folders": [...]}` ; **400** sur action, paramètre ou dossier inconnu (pas de 404 sur cette route).
+
+`GET /api/state` — champs ajoutés (les anciens sont inchangés) :
+
+- `folders: [{id, name, autofill, count}]`
+- `auto_eligible: n` (nombre de pistes éligibles au refill)
+- banque : chaque entrée gagne `folder`, `folder_name`, `autofill`, `eligible`
+- file : chaque entrée gagne `bpm` et `sync` (`{ok, stretch}` quand un plan existe)
+- `playing.sync` — plan en cours (`{path, fade_start, atempo, bpm_out, bpm_in}`) ou `null` ; `playing.bpm`
+
+`POST /api/settings` accepte en plus `beat_sync` (bool) et `auto_queue.mode` (`all`/`folders`/`files`), **avec validation** : valeur hors domaine → 400, état inchangé.
+
+### 5. Rétrocompatibilité
+
+- `state.json` sans `mode` → `all` ; sans `beat_sync` → `True`.
+- Absence de `library.json` → un dossier **« Général »** est créé, toutes les pistes y sont rattachées implicitement.
+- Purge de bibliothèque au retrait d'une banque : limitée aux entrées de cette banque.
+- Aucune migration destructive : les fichiers inconnus des nouveaux champs sont ignorés, l'état existant est préservé.
+
+### 6. Invariants v1.2
+
+1. **Zéro silence** : tout échec (sync, analyse, refill) retombe sur la lecture continue.
+2. **Musique en lecture seule** : l'app ne modifie jamais les fichiers audio, leurs tags ni leur emplacement.
+3. **Thread serveur jamais bloqué** : analyse et pré-analyse sont hors du chemin critique (daemon).
+4. **Pas de nouvelle dépendance runtime** : numpy/ffmpeg/sounddevice existants ; `librosa` reste interdit.
+5. **ALSA natif sous Linux**, `sounddevice` sous Windows/macOS ; `faster-whisper` optionnel, jamais requis en lecture.

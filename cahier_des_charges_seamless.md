@@ -1,4 +1,4 @@
-# Cahier des Charges Technique et Fonctionnel – Seamless (v1.1)
+# Cahier des Charges Technique et Fonctionnel – Seamless (v1.2)
 
 ## 1. Vue d'ensemble du Projet
 
@@ -102,3 +102,69 @@ Deux colonnes principales + barre inférieure :
 ## 6. Déroulement Agent (réalisé)
 
 Phases exécutées dans l'ordre : Audio Engine → File & Persistance → Downloader → UI → Intégration & Vérification.
+
+## 7. v1.2 — Critères d'acceptation
+
+Version **1.2**. Base de vérification : `~/.venvs/autodj/bin/python -m pytest tests -q` → **127 tests verts** sous Linux ; **125** hors Linux (2 cas ALSA désélectionnés via `-k "not alsa"`).
+
+### 7.1 Beat sync
+
+- [ ] `settings.beat_sync` existe, défaut `True`, persisté dans `state.json`.
+- [ ] Bouton **BEAT SYNC** dans la platine, état visuel reflétant `playing.sync`.
+- [ ] L'entrante est étirée par `atempo` ffmpeg et **reste étirée** après promotion.
+- [ ] BPM effectif exposé = BPM source × atempo, cohérent avec l'affichage.
+- [ ] Repli crossfade classique, sans erreur ni silence, si : écart BPM > 8 %, BPM non détecté, confiance < 0,25, ou beat sync désactivé.
+- [ ] Aucun plantage si `ffmpeg` refuse l'`atempo` (repli, pas d'exception remontée).
+
+### 7.2 Dossiers virtuels
+
+- [ ] Créer un dossier, le renommer, le supprimer (les pistes repassent dans « Général »).
+- [ ] Assigner / désassigner une piste ; une piste peut n'appartenir qu'à un dossier.
+- [ ] **Aucun fichier déplacé, renommé ou supprimé** sur le disque après ces opérations.
+- [ ] `data/library.json` rechargeable au boot ; ids stables après renommage.
+- [ ] Fichier absent (orphelin) exclu des vues, métadonnées conservées et restaurées au retour du fichier.
+- [ ] Retrait d'une banque → purge des seules entrées de cette banque.
+
+### 7.3 Auto-refill
+
+- [ ] Mode `all` : comportement historique conservé (toute la banque éligible).
+- [ ] Mode `folders` : seules les pistes des dossiers auto-refill sont proposées.
+- [ ] Mode `files` : seules les pistes marquées au niveau fichier sont proposées.
+- [ ] Override par fichier `hériter` / `activer` / `désactiver` respecté dans les 3 modes.
+- [ ] Pistes corrompues ou absentes jamais proposées.
+- [ ] Anti-doublon, espacement artiste, historique et contraintes beatmatch respectés.
+- [ ] Le refill n'ajoute qu'en fin de file et n'interrompt jamais la lecture.
+- [ ] `auto_eligible` dans `/api/state` correspond au nombre réellement proposable.
+
+### 7.4 Pré-analyse non bloquante
+
+- [ ] Thread **daemon** : l'analyse ne bloque ni la lecture, ni `/api/state`, ni une requête HTTP.
+- [ ] Piste courante + 4 prochaines pré-analysées ; BPM disponible avant l'enchaînement.
+- [ ] Cache RAM + `data/beats.json` : pas de ré-analyse au redémarrage.
+- [ ] Analyse en échec → piste marquée, aucune exception visible côté UI, mix continu.
+
+### 7.5 Installation et diagnostic
+
+- [ ] `./lancer.sh` installe seul les dépendances Python au premier lancement, **aucune commande à copier**.
+- [ ] `.\lancer.ps1` idem sous Windows.
+- [ ] Options reconnues : `--with-asr/--system/--doctor/--repair/--quiet` (`-WithAsr/-System/-Doctor/-Repair/-Quiet`).
+- [ ] `--doctor` produit un diagnostic lisible : code **0** si tout est OK, **1** si un élément indispensable manque (les codes 2-6 concernent `setup`).
+- [ ] Journal d'installation écrit dans `data/install.log`.
+- [ ] `faster-whisper` **optionnel** (~200 Mo), jamais requis pour la lecture ; son absence ne casse rien.
+
+### 7.6 Rétrocompatibilité
+
+- [ ] `state.json` sans `mode` → `all` ; sans `beat_sync` → `True`.
+- [ ] Sans `library.json` → dossier **« Général »** créé, pistes rattachées.
+- [ ] Aucune perte de données : banque, file, historique, cues et positions survivent à la mise à jour.
+- [ ] Une config v1.1 démarre sans migration manuelle ni message d'erreur.
+
+### 7.7 Tests et non-régression
+
+- [ ] **127 tests verts** sous Linux ; **125** hors Linux (ALSA exclu).
+- [ ] Silence-skipping (piste silencieuse/corrompue sautée) toujours fonctionnel.
+- [ ] Ducking (clé ESPACE) toujours fonctionnel.
+- [ ] Gestion de file (ajout, réordonnancement, vidage, insertion après le titre courant) inchangée.
+- [ ] Historique et anti-doublon inchangés.
+- [ ] Audition (`/api/preview`), reprise de soirée et import toujours opérationnels.
+- [ ] **Aucune nouvelle dépendance runtime** ; `librosa` toujours interdit.

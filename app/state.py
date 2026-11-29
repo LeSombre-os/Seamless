@@ -9,7 +9,8 @@ import datetime, json, os, threading
 _LOCK = threading.Lock()            # sérialise les écritures concurrentes (serveur)
 _LAST: dict = {}                    # path state.json -> dernier contenu écrit (sans saved_at)
 
-AUTO_QUEUE = {"enabled": False, "min": 3, "fill": 10}     # remplissage auto de la file
+AUTO_QUEUE = {"enabled": False, "min": 3, "fill": 10, "mode": "all"}   # remplissage auto
+AUTO_MODES = ("all", "folders", "files")                 # périmètre éligible à la file auto
 HIST_MAX = 50                                            # paths conservés dans l'historique
 XF_CURVES = ("linear", "equal_power", "smooth", "cut")   # courbes de crossfade (source unique)
 XF_DEFAULT = "equal_power"
@@ -18,7 +19,7 @@ SCHEMA = {
     "queue": [],                                          # [path, ...] en attente
     "playing": {"path": None, "pos": 0.0},                # str|None, float
     "settings": {"crossfade": 8.0, "crossfade_curve": XF_DEFAULT,
-                 "volume": 1.0, "ducking": False,
+                 "volume": 1.0, "ducking": False, "beat_sync": True,
                  "auto_queue": dict(AUTO_QUEUE)},
     "bank": [],
     "history": [],                                        # [path, ...] plus récent en premier
@@ -27,7 +28,7 @@ SCHEMA = {
 
 
 def norm_auto_queue(value=None, base=None) -> dict:
-    """Fusion partielle + bornes : enabled bool, min 0..20, fill 1..50."""
+    """Fusion partielle + bornes : enabled bool, min 0..20, fill 1..50, mode all/folders/files."""
     out = dict(AUTO_QUEUE)
     if isinstance(base, dict):
         out.update({k: base[k] for k in AUTO_QUEUE if k in base})
@@ -38,6 +39,10 @@ def norm_auto_queue(value=None, base=None) -> dict:
             x = value.get(k)
             if isinstance(x, (int, float)) and not isinstance(x, bool):
                 out[k] = int(min(max(float(x), lo), hi))
+        if value.get("mode") in AUTO_MODES:
+            out["mode"] = value["mode"]
+    if out.get("mode") not in AUTO_MODES:
+        out["mode"] = AUTO_QUEUE["mode"]              # valeur inconnue -> tout (rétrocompat)
     return out
 
 
@@ -80,6 +85,8 @@ def _norm(state) -> dict:
             pass
         if isinstance(st.get("ducking"), bool):
             s["settings"]["ducking"] = st["ducking"]
+        if isinstance(st.get("beat_sync"), bool):
+            s["settings"]["beat_sync"] = st["beat_sync"]
         s["settings"]["auto_queue"] = norm_auto_queue(st.get("auto_queue"),
                                                       s["settings"]["auto_queue"])
     if isinstance(state.get("saved_at"), str):

@@ -1,6 +1,6 @@
 numpy
 fastapi
-uvicorn
+uvicorn[standard]
 yt-dlp
 pytest
 httpx          # tests : TestClient starlette (multipart)

@@ -88,3 +88,78 @@ def test_empty_and_bad_bank():
     assert build_queue([], 10) == []
     assert build_queue(None, 3) == []
     assert build_queue([{"no_path": 1}, "junk"], 3) == []
+
+
+# ---------- v1.2 : piste en cours / préférence BPM --------------------------
+
+def test_current_excluded_from_queue():
+    bank = bank_of("abcdef", per=2)
+    current = bank[0]["path"]
+    q = build_queue(bank, 50, current=current, rng=random.Random(7))
+    assert current not in q
+    assert len(q) == len(bank) - 1 and len(set(q)) == len(q)
+    # current déjà présent dans la file : exclusion + pas de doublon
+    q = build_queue(bank, 50, queue_paths=[current], current=current,
+                    rng=random.Random(7))
+    assert current not in q and len(q) == len(bank) - 1
+
+
+def test_bpm_preference_compatible_then_unknown_then_incompatible():
+    bank = bank_of("abcde", per=1)
+    cur, ok1, ok2, unk, bad = [r["path"] for r in bank]
+    bpm = {cur: 120.0, ok1: 118.0, ok2: 122.0, bad: 160.0}   # unk absent = BPM inconnu
+    q = build_queue(bank, 4, current=cur, bpm_map=bpm, beat_sync=True,
+                    rng=random.Random(11))
+    assert set(q[:2]) == {ok1, ok2}          # compatibles ±8 % d'abord
+    assert q[2] == unk                       # puis BPM inconnu
+    assert q[3] == bad                       # incompatible en dernier, jamais exclu
+
+
+def test_bpm_tolerance_is_eight_percent():
+    bank = bank_of("abc", per=1)
+    cur, near, far = [r["path"] for r in bank]
+    bpm = {cur: 120.0, near: 129.0, far: 130.0}   # 7.5 % compatible, 8.33 % non
+    for seed in range(10):
+        q = build_queue(bank, 2, current=cur, bpm_map=bpm, beat_sync=True,
+                        rng=random.Random(seed))
+        assert q[0] == near, seed
+
+    # vivier uniquement incompatible / inconnu : on remplit quand même
+    bank = bank_of("abc", per=1)
+    cur, x, y = [r["path"] for r in bank]
+    q = build_queue(bank, 2, current=cur, beat_sync=True,
+                    bpm_map={cur: 120.0, x: 160.0, y: 180.0},
+                    rng=random.Random(3))
+    assert set(q) == {x, y}
+
+
+def test_no_bpm_never_excludes_a_track():
+    bank = bank_of("abc", per=2)             # 6 inconnus, seul current a un BPM
+    cur = bank[0]["path"]
+    q = build_queue(bank, 6, current=cur, beat_sync=True,
+                    bpm_map={cur: 128.0}, rng=random.Random(4))
+    assert len(q) == 5 and set(q) == {r["path"] for r in bank[1:]}
+
+
+def test_unchanged_without_beat_sync_or_bpm_map():
+    bank = bank_of("abcdef", per=2)
+    taken, current = [bank[3]["path"]], bank[0]["path"]
+    bpm = {r["path"]: 100.0 + i for i, r in enumerate(bank)}
+    base = build_queue(bank, 8, queue_paths=taken, current=current,
+                       rng=random.Random(21))
+    assert build_queue(bank, 8, queue_paths=taken, current=current, rng=random.Random(21),
+                       bpm_map=bpm, beat_sync=False) == base
+    assert build_queue(bank, 8, queue_paths=taken, current=current, rng=random.Random(21),
+                       beat_sync=True, bpm_map=None) == base
+    assert build_queue(bank, 8, queue_paths=taken, current=current, rng=random.Random(21),
+                       beat_sync=True, bpm_map={}) == base
+
+
+def test_empty_pool_with_current_and_queue():
+    bank = bank_of("ab", per=1)
+    assert build_queue([], 5, beat_sync=True, bpm_map={"x": 120.0}) == []
+    assert build_queue(bank, 5, current=bank[0]["path"],
+                       queue_paths=[bank[1]["path"]], beat_sync=True,
+                       bpm_map={"x": 120.0}) == []
+    assert build_queue(bank, 5, queue_paths=[r["path"] for r in bank],
+                       beat_sync=True, bpm_map={bank[0]["path"]: 120.0}) == []
