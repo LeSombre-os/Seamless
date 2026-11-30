@@ -347,7 +347,8 @@ class Srv:
 
         Dédup par contenu (taille puis SHA-256) : un fichier byte-identique déjà dans
         downloads/ n'est pas recopié (compteur `skipped`). I/O longue : appelée depuis
-        le threadpool (endpoint sync). Retourne {"added", "skipped"}, ou un message
+        le threadpool (endpoint sync). Retourne {"added", "skipped", "paths"} (paths =
+        ajoutés + doublons retrouvés, pour le rangement virtuel), ou un message
         d'erreur (l'endpoint le renvoie en 400)."""
         dest = os.path.join(self._downloads, "imports")
         for name, payload in files:                 # batch validé AVANT la moindre écriture
@@ -363,13 +364,16 @@ class Srv:
         by_size = self._size_index()
         hashed: dict = {}                           # path -> sha256 (candidat relu une fois)
         added = skipped = 0
+        paths: list[str] = []                       # ajoutés + doublons retrouvés
         for name, payload in files:
             clean = "".join("_" if (c < " " or c in ':*?"<>|') else c
                             for c in os.path.basename(name.replace("\\", "/")).strip())
             digest = hashlib.sha256(payload).hexdigest()
-            if any(_same_file(c, len(payload), digest, hashed)
-                   for c in by_size.get(len(payload), ())):
-                skipped += 1                        # contenu déjà présent : aucune copie
+            dup = next((c for c in by_size.get(len(payload), ())
+                        if _same_file(c, len(payload), digest, hashed)), None)
+            if dup is not None:
+                paths.append(dup)                   # contenu déjà présent : aucune copie
+                skipped += 1
                 continue
             stem, ext = os.path.splitext(clean)
             target = os.path.join(dest, clean)
@@ -382,13 +386,14 @@ class Srv:
                     w.write(payload)
                 os.replace(tmp, target)             # atomique : jamais de fichier à moitié
                 added += 1
+                paths.append(target)
                 by_size.setdefault(len(payload), []).append(target)
             except Exception:
                 try: os.unlink(tmp)
                 except Exception: pass
                 return f"écriture impossible : {clean}"
         self._scan_async([self._downloads])         # re-scan en fond : l'import répond tout de suite
-        return {"added": added, "skipped": skipped}
+        return {"added": added, "skipped": skipped, "paths": paths}
 
     def _track(self, p: str) -> dict:
         """Row UI d'un path (banque si connue, sinon meta à la volée, cache)."""
@@ -896,10 +901,21 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
         files = _multipart_files(raw, req.headers.get("content-type", ""))
         if not files:
             return err("multipart/form-data attendu (champ files)")
+        folder = req.query_params.get("folder") or ""   # dossier virtuel courant (UI)
+        if folder:
+            with srv._lib_lock:
+                if folder not in {f["id"] for f in library.folders(srv._lib)}:
+                    return err("dossier inconnu")       # avant toute écriture
         added = await run_in_threadpool(srv.import_files, files)   # I/O longue : threadpool
         if isinstance(added, str):
             return err(added)
-        return {"ok": True, **added}
+        out = {k: v for k, v in added.items() if k != "paths"}
+        if folder:                                  # imports rangés dans le dossier courant
+            with srv._lib_lock:
+                library.assign(srv._lib, added.get("paths") or [], folder)
+                library.save(srv._lib, srv._data)
+            out["folder"] = folder
+        return {"ok": True, **out}
 
     def forget(gone: set) -> list[str]:
         """Purge cues/banque/historique/file/audition des chemins réels supprimés."""
@@ -942,14 +958,31 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
 
     @app.post("/api/bank/clear")
     async def api_bank_clear(req: Request):
-        """Vide downloads/ (imports + téléchargements) ; la musique perso n'est jamais touchée."""
+        """Vide downloads/ (imports + téléchargements) ou UN dossier virtuel ;
+        la musique perso (hors downloads/) n'est jamais touchée."""
         b = await _body(req)
         scope = b.get("scope", "downloads")
-        if scope != "downloads":
-            return err("scope invalide (downloads)")
+        if scope not in ("downloads", "folder"):
+            return err("scope invalide (downloads/folder)")
+        folder = b.get("folder")
+        if scope == "folder":
+            if not isinstance(folder, str) or not folder:
+                return err("dossier inconnu")
+            with srv._lib_lock:
+                if folder not in {f["id"] for f in library.folders(srv._lib)}:
+                    return err("dossier inconnu")
+        else:
+            folder = None
         if any(j["status"] in ("queued", "running") for j in srv.dl.jobs()):
             return err("téléchargement en cours", 409)
         root = os.path.realpath(srv._downloads)
+        with srv._lib_lock:                         # dossier virtuel par path réel (scan relatif/absolu)
+            fmap = {os.path.realpath(p): library.meta(srv._lib, p)["folder"]
+                    for p in (srv._lib.get("tracks") or {})}
+        kept = 0 if scope == "downloads" else sum(
+            1 for r in srv.bank_rows()
+            if fmap.get(os.path.realpath(r["path"]), library.GENERAL) == folder
+            and not os.path.realpath(r["path"]).startswith(root + os.sep))
         gone, removed = set(), 0
         for dirpath, _dirs, files in os.walk(root):
             for f in files:                         # dossiers conservés, fichiers seuls
@@ -957,6 +990,8 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
                 rp = os.path.realpath(p)
                 if not rp.startswith(root + os.sep):
                     continue                        # jamais hors de downloads/ (lien symbolique)
+                if scope == "folder" and fmap.get(rp, library.GENERAL) != folder:
+                    continue                        # autre dossier : intact
                 try:
                     os.unlink(p)
                 except OSError:
@@ -966,7 +1001,7 @@ def build_app(music_dirs, downloads_dir, data_dir, out_factory=None) -> FastAPI:
         nxt = forget(gone)
         srv._scan_async([srv._downloads])           # comme la fin d'un job de téléchargement
         srv.save()
-        return {"ok": True, "removed": removed,
+        return {"ok": True, "removed": removed, "kept": kept, "folder": folder,
                 "bank": len(srv.bank_rows()), "queue": len(nxt)}
 
     @app.post("/api/bank/remove")

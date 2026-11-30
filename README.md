@@ -1,4 +1,4 @@
-# Seamless v1.2
+# Seamless v1.2.1
 
 DJ de soirée autonome : il enchaîne les morceaux sans aucun silence, gère la file en direct et baisse le son pour les prises de parole.
 Local-first : tout tourne sur la machine, aucune donnée ne sort — hors téléchargements YouTube explicitement demandés.
@@ -7,7 +7,15 @@ Local-first : tout tourne sur la machine, aucune donnée ne sort — hors télé
 ![Console — pendant un crossfade, la piste entrante est affichée](docs/screenshots/console-transition.png)
 ![Console — audition d'un morceau](docs/screenshots/console-audition.png)
 
-**Sommaire** : [Nouveautés v1.2](#nouveautés-v12) · [Démarrage rapide](#démarrage-rapide) · [Fonctionnalités](#fonctionnalités) · [Prérequis](#prérequis) · [Installation](#installation-et-lancement) · [Dossier musique](#dossier-musique) · [Utilisation](#utilisation) · [Désinstallation](#désinstallation) · [Architecture](#architecture) · [Tests](#tests) · [Dépannage](#dépannage)
+**Sommaire** : [Nouveautés v1.2.1](#nouveautés-v121) · [Démarrage rapide](#démarrage-rapide) · [Fonctionnalités](#fonctionnalités) · [Prérequis](#prérequis) · [Installation](#installation-et-lancement) · [Dossier musique](#dossier-musique) · [Utilisation](#utilisation) · [Désinstallation](#désinstallation) · [Architecture](#architecture) · [Tests](#tests) · [Dépannage](#dépannage)
+
+## Nouveautés v1.2.1
+
+| Correction | Détail |
+| --- | --- |
+| **Import dans le dossier courant** | `POST /api/import?folder=<id>` : les fichiers importés (et les doublons déjà présents) sont rangés dans le dossier virtuel affiché. Sans dossier sélectionné → « Général ». |
+| **Vider les imports du dossier courant** | `POST /api/bank/clear` avec `scope: "folder"` : supprime tous les imports du dossier affiché, laisse les autres dossiers intacts et **conserve la musique perso** (hors `downloads/`, comptée dans `kept`). Scope `downloads` inchangé pour « Tous ». |
+| **Beat sync audible** | Départ calé sur les **downbeats** (gros beats), fondu sync limité à **2 mesures** (8 beats) et entrée de l'entrante en **30 ms** (`SYNC_ATTACK`) : le kick empiète sur la fin de la précédente. Le crossfade réglé (10 s) ne sert qu'au repli classique. |
 
 ## Nouveautés v1.2
 
@@ -18,7 +26,7 @@ Local-first : tout tourne sur la machine, aucune donnée ne sort — hors télé
 | **Auto-refill granulaire** | `auto_queue.mode` = `all` (toute la banque) / `folders` (dossiers avec auto-refill) / `files` (sélection explicite) ; override par fichier (hériter / activer / désactiver), badge **AUTO/OFF**, compteur « N éligibles ». Les pistes corrompues ou absentes sont exclues. |
 | **Pré-analyse de fond** | `app/prep.py` : les 4 prochaines pistes et la piste courante sont analysées en avance dans un thread daemon. |
 | **Installation en 2 commandes** | `./lancer.sh` (ou `.\lancer.ps1`) installe les dépendances Python au premier lancement. Guide : [docs/INSTALLATION.md](docs/INSTALLATION.md). |
-| **Tests** | 127 tests headless (contre 90 en v1.1). |
+| **Tests** | 138 tests headless (contre 90 en v1.1). |
 
 Rétrocompatibilité : un ancien `state.json` sans `mode` / `beat_sync` reprend en `all` / `True` ; sans `library.json`, tous les morceaux apparaissent dans le dossier « Général ».
 
@@ -234,9 +242,9 @@ Un thread daemon (`app/prep.py`) pré-analyse BPM et cues des pistes à venir ; 
 .venv\Scripts\python -m pytest tests\ -q         # Windows
 ```
 
-127 tests headless : aucun device audio requis, `ffmpeg`/`ffprobe` requis (WAV synthétiques).
+138 tests headless : aucun device audio requis, `ffmpeg`/`ffprobe` requis (WAV synthétiques).
 La CI GitHub Actions couvre Linux, Windows et macOS (`.github/workflows/tests.yml`) ;
-les 2 cas du backend ALSA (`libasound.so.2` chargée à l'import du module) sont désélectionnés hors Linux (`-k "not alsa"`) : 127 sous Linux, 125 sous Windows/macOS.
+les 2 cas du backend ALSA (`libasound.so.2` chargée à l'import du module) sont désélectionnés hors Linux (`-k "not alsa"`) : 138 sous Linux, 136 sous Windows/macOS.
 
 ## Dépannage
 

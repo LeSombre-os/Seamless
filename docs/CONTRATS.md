@@ -252,3 +252,29 @@ Réponse `{"ok": true, "folders": [...]}` ; **400** sur action, paramètre ou do
 3. **Thread serveur jamais bloqué** : analyse et pré-analyse sont hors du chemin critique (daemon).
 4. **Pas de nouvelle dépendance runtime** : numpy/ffmpeg/sounddevice existants ; `librosa` reste interdit.
 5. **ALSA natif sous Linux**, `sounddevice` sous Windows/macOS ; `faster-whisper` optionnel, jamais requis en lecture.
+
+## Addendum v1.2.1 (2026-11-29) — imports ciblés, vidage par dossier, sync audible
+
+### 1. Import dans le dossier courant
+
+- `POST /api/import?folder=<id>` : les fichiers importés **et** les doublons byte-identiques retrouvés sont assignés à ce dossier après l'import.
+- `folder` inconnu → **400 avant toute écriture** ; sans `folder` → Général (rétrocompat).
+- `Srv.import_files` renvoie `{added, skipped, paths}` ; la réponse HTTP reste `{ok, added, skipped}` (+ `folder` si demandé).
+
+### 2. Vidage ciblé
+
+- `POST /api/bank/clear` : `{scope:"downloads"}` (défaut) ou `{scope:"folder", folder:<id>}`.
+- Scope `folder` : seuls les fichiers sous `downloads/` dont le dossier virtuel vaut `<id>` sont supprimés (récursif, garde-fous realpath) ; les autres dossiers et la musique perso hors `downloads/` sont intacts.
+- Réponse : `{ok, removed, kept, folder, bank, queue}` ; `kept` = pistes du dossier non supprimables (musique perso).
+- 400 scope/dossier invalide ; 409 téléchargement actif.
+
+### 3. Beat sync audible
+
+- `plan_sync` privilégie les **downbeats** : sortant dans ±0,75 beat de la fin nominale, entrant = premier downbeat à ≤ 2 beats de `cue_in` ; repli sur les beats sinon.
+- `SYNC_ATTACK = 0,03 s` : en sync, `xf_gains(curve, pc, attack)` fait atteindre le plein gain à l'entrant en 30 ms ; la sortante garde son fondu jusqu'à `cue_out`. Le kick empiète sur la fin de la précédente.
+- `SYNC_BARS = 2` : le fondu sync dure au plus **2 mesures** (8 beats au BPM sortant, borné par le crossfade réglé) et démarre près de `cue_out` ; un crossfade de 10 s ne dilue donc plus l'effet. Le réglage complet reste utilisé en repli classique.
+- Hors sync (skip, audition, `beat_sync=false`, repli), comportement classique inchangé ; `_fade` porte un 6e champ `attack` (0 = classique).
+
+### 4. Invariants inchangés
+
+Zéro silence, musique en lecture seule, thread serveur non bloqué, aucune nouvelle dépendance runtime, repli crossfade systématique en cas d'échec.

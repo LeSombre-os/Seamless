@@ -17,7 +17,7 @@ CI : `.github/workflows/tests.yml` — ffmpeg/ffprobe installés (sous Ubuntu, l
 `app.server`, puis `pytest tests/` sur les 3 OS, headless (la sortie audio est injectée,
 aucun device réel). Les 2 tests du backend ALSA (`app/output_alsa.py` charge
 `libasound.so.2` dès l'import) sont désélectionnés hors Linux (`-k "not alsa"`) :
-127 tests sous Linux, 125 sous Windows/macOS.
+138 tests sous Linux, 136 sous Windows/macOS.
 
 ## v1.2 — modules et données
 
@@ -34,6 +34,12 @@ aucun device réel). Les 2 tests du backend ALSA (`app/output_alsa.py` charge
 `faster-whisper` (~200 Mo) reste **optionnel** (`--with-asr` / `-WithAsr`), jamais chargé en lecture.
 
 Rétrocompatibilité : `state.json` sans `mode` / `beat_sync` → `all` / `True` ; sans `library.json`, toute la banque est dans « Général ».
+
+### v1.2.1 — imports et sync audible
+
+- Import : `POST /api/import?folder=<id>` range les fichiers (et doublons retrouvés) dans le dossier courant ; `folder` inconnu → 400.
+- Vidage : `POST /api/bank/clear` avec `scope: "folder"` ne supprime que les imports de ce dossier ; la musique perso hors `downloads/` est conservée (`kept`).
+- Beat sync : départ sur les **downbeats**, fondu limité à **2 mesures**, attaque de l'entrante en **30 ms** (`SYNC_ATTACK`) ; la sortante garde son fondu. Repli crossfade inchangé. 138 tests Linux / 136 hors Linux.
 
 ## Backends audio
 

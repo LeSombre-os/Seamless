@@ -204,6 +204,20 @@ def test_crossfade_curves_maths():
     assert np.allclose(xf_gains("cut", pc), xf_gains("linear", pc))  # cut = gains linéaires
 
 
+def test_xf_gains_attaque_sync():
+    """Sync : l'entrant atteint le plein gain dans la fraction `attack` (30 ms / 8 s),
+    le sortant garde son égal-puissance intact."""
+    pc = np.array([0.0, 0.002, 0.01], np.float32)
+    gout, gin = xf_gains("equal_power", pc, attack=0.004)
+    assert np.allclose(gin, [0.0, 0.5, 1.0], atol=1e-6)
+    ref, _ = xf_gains("equal_power", pc)
+    assert np.allclose(gout, ref)                    # sortant inchangé
+    # sans attack (None ou 0.0) : courbe classique, rétrocompatible
+    ref, ref_in = xf_gains("equal_power", pc)
+    assert np.allclose(xf_gains("equal_power", pc, None)[1], ref_in)
+    assert np.allclose(xf_gains("equal_power", pc, 0.0)[1], ref_in)
+
+
 def test_cut_curve_short_fade(tmp_path):
     """cut : la durée du fondu naturel tombe à ≤ 0,4 s (mesurée sur le fade réel)."""
     a = tmp_path / "a.wav"; make_wav(a, F_A, dur=8.0)
@@ -614,6 +628,9 @@ def test_suivante_reordonnee_ne_se_rejoue_pas(tmp_path):
     assert wait_for(lambda: e.status()["path"] == str(c), 20.0), e.status()
     assert wait_for(lambda: e.status()["path"] == str(b), 20.0), e.status()
     assert e.status()["next"] == []               # jouée = retirée de la file, pas rejouée
+    # track_started part au premier bloc rendu après la promotion : attendre l'event
+    assert wait_for(lambda: [d["path"] for d in names(evs, "track_started")].count(str(b)) == 1,
+                    5.0), evs
     started = [d["path"] for d in names(evs, "track_started")]
     assert started.count(str(b)) == 1             # b ne rejoue pas après c
     assert started.index(str(c)) < started.index(str(b))
@@ -768,9 +785,48 @@ def test_beat_sync_plan_120_128(tmp_path):
     assert wait_for(lambda: e._fade is not None and e._fade[3], 10.0), evs
     assert abs(e._fade[0] - st["sync"]["fade_start"]) < 0.05      # fade calé sur le beat
     assert e._fade[1] == pytest.approx(2.0, abs=1e-6)
+    assert e._fade[5] == eng.SYNC_ATTACK                          # kick audible dès le départ
     assert wait_for(lambda: e.status()["path"] == str(b), 10.0), e.status()
     assert e._cur.atempo == pytest.approx(0.9375, abs=2e-3)       # étirement conservé
     assert e.status()["sync"]["atempo"] == pytest.approx(0.9375, abs=2e-3)
+
+
+def test_sync_blend_deux_mesures(tmp_path):
+    """Crossfade réglé à 10 s, mais sync = 2 mesures (8 beats à 120 BPM = 4 s) :
+    l'entrant entre près de la fin, pas 10 s avant — le beat empiète sur la fin."""
+    a = tmp_path / "a.wav"; make_clicks(a, 120.0)
+    b = tmp_path / "b.wav"; make_clicks(b, 120.0)
+    prewarm(a, b, tmp_path=tmp_path)
+    e, dummy, evs = engine_with(tmp_path, pace=0.003)
+    e.set_crossfade(10.0)
+    e.set_queue([str(a), str(b)]); e.play_toggle()
+    assert wait_for(lambda: e._fade is not None and e._fade[3], 15.0), evs
+    assert e._fade[1] == pytest.approx(4.0, abs=0.15)             # 8 beats à 120 BPM
+    assert e._fade[5] == pytest.approx(eng.SYNC_ATTACK)           # attaque rapide conservée
+    assert wait_for(lambda: e.status()["path"] == str(b), 10.0), e.status()
+
+
+def test_fade_sync_attaque_rapide(tmp_path):
+    """Le 6e champ de `_fade` : 30 ms d'attaque sur l'entrant en sync, 0.0 hors sync
+    (fondu naturel classique, skip) — le kick ne doit jamais être noyé par le fondu."""
+    sync = {"path": "entrant.mp3", "fade_start": 92.0, "atempo": 1.0,
+            "bpm_out": 120.0, "bpm_in": 120.0}
+
+    def render(skip=False, plan=None):
+        cur = FakeTrack("sortant.mp3", 1.0, 100.0, 1.0, int(91 * RATE))
+        nxt = FakeTrack("entrant.mp3", 2.0, 100.0, 2.0, 0)
+        nxt.buf = np.zeros((2048, 2), np.float32)      # prêt -> le fondu démarre
+        e, _ = fake_engine(tmp_path, cur, nxt, None)
+        e._skip, e._sync = skip, plan
+        e._render()
+        return e._fade
+
+    fade = render(plan=sync)
+    assert fade is not None and fade[3] is True
+    assert fade[5] == eng.SYNC_ATTACK and fade[5] < fade[1]   # 30 ms << 8 s de fondu
+    assert render()[5] == 0.0                                 # hors sync : classique
+    skip = render(skip=True, plan=sync)
+    assert skip[2] is True and skip[5] == 0.0                 # skip : jamais d'attaque sync
 
 
 def test_beat_sync_off_atempo_natif(tmp_path):

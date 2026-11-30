@@ -1,4 +1,4 @@
-# Cahier des Charges Technique et Fonctionnel – Seamless (v1.2)
+# Cahier des Charges Technique et Fonctionnel – Seamless (v1.2.1)
 
 ## 1. Vue d'ensemble du Projet
 
@@ -105,7 +105,7 @@ Phases exécutées dans l'ordre : Audio Engine → File & Persistance → Downlo
 
 ## 7. v1.2 — Critères d'acceptation
 
-Version **1.2**. Base de vérification : `~/.venvs/autodj/bin/python -m pytest tests -q` → **127 tests verts** sous Linux ; **125** hors Linux (2 cas ALSA désélectionnés via `-k "not alsa"`).
+Version **1.2.1**. Base de vérification : `~/.venvs/autodj/bin/python -m pytest tests -q` → **138 tests verts** sous Linux ; **136** hors Linux (2 cas ALSA désélectionnés via `-k "not alsa"`).
 
 ### 7.1 Beat sync
 
@@ -161,10 +161,19 @@ Version **1.2**. Base de vérification : `~/.venvs/autodj/bin/python -m pytest t
 
 ### 7.7 Tests et non-régression
 
-- [ ] **127 tests verts** sous Linux ; **125** hors Linux (ALSA exclu).
+- [ ] **138 tests verts** sous Linux ; **136** hors Linux (ALSA exclu).
 - [ ] Silence-skipping (piste silencieuse/corrompue sautée) toujours fonctionnel.
 - [ ] Ducking (clé ESPACE) toujours fonctionnel.
 - [ ] Gestion de file (ajout, réordonnancement, vidage, insertion après le titre courant) inchangée.
 - [ ] Historique et anti-doublon inchangés.
 - [ ] Audition (`/api/preview`), reprise de soirée et import toujours opérationnels.
 - [ ] **Aucune nouvelle dépendance runtime** ; `librosa` toujours interdit.
+
+## 8. v1.2.1 — Corrections
+
+- [ ] Import local rangé dans le dossier virtuel affiché (`?folder=`), doublons byte-identiques compris ; « Tous » → Général.
+- [ ] « Vider imports » en dossier : supprime tous les imports du dossier affiché, laisse les autres dossiers intacts ; la musique perso (hors `downloads/`) est conservée et comptée dans `kept`.
+- [ ] « Vider imports » sur « Tous » : vide tout `downloads/` (comportement historique).
+- [ ] Beat sync audible : départ sur les downbeats, fondu limité à 2 mesures, attaque de l'entrante en 30 ms, le kick empiète sur la fin de la sortante ; repli crossfade classique inchangé.
+- [ ] Aucune régression : silence-skipping, ducking, file, historique, audition, reprise.
+- [ ] 138 tests verts Linux / 136 hors Linux.

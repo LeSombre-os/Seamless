@@ -559,7 +559,7 @@ const App = (() => {
   function renderFolders() {
     const fs = S.folders || [];
     $('folders').hidden = !fs.length;        // serveur v1.1 : barre absente, rien ne casse
-    if (!fs.length) { folderSel = ''; return; }
+    if (!fs.length) { folderSel = ''; renderBankClear(); return; }
     if (folderSel && !fs.some((f) => f.id === folderSel)) {
       folderSel = '';                        // dossier supprimé/renommé ailleurs
       renderBank();
@@ -568,6 +568,7 @@ const App = (() => {
     chips.textContent = '';
     chips.appendChild(folderChip({ id: '', name: 'Tous', count: S.bank.length }));
     fs.forEach((f) => chips.appendChild(folderChip(f)));
+    renderBankClear();                       // le title du bouton cite le dossier courant
   }
 
   function setTrackAutofill(t, value) {
@@ -966,27 +967,43 @@ const App = (() => {
   function renderBankClear() {
     const b = $('btn-bank-clear');
     if (!b) return;
-    const busy = S.downloading.length > 0, empty = !S.bank.length;
+    const f = folderSel ? (S.folders || []).find((x) => x.id === folderSel) : null;
+    const inScope = folderSel ? S.bank.filter((t) => (t.folder || 'general') === folderSel) : S.bank;
+    const busy = S.downloading.length > 0, empty = !inScope.length;
     b.disabled = busy || empty;
     b.title = busy
       ? 'Téléchargement en cours — attendez la fin avant de vider les imports'
       : empty
-        ? 'Banque vide — aucun import à supprimer'
-        : 'Supprime les fichiers importés et téléchargés (dossier downloads/). Votre dossier musique personnel n\'est jamais modifié.';
+        ? (f ? 'Dossier « ' + f.name + ' » vide — aucun import à supprimer'
+             : 'Banque vide — aucun import à supprimer')
+        : (f
+          ? 'Vide les imports du dossier « ' + f.name + ' ». Les morceaux perso (hors downloads/) sont conservés.'
+          : 'Supprime les fichiers importés et téléchargés (dossier downloads/). Votre dossier musique personnel n\'est jamais modifié.');
     if (bankArmed && b.disabled) disarmBankClear();
   }
 
   /* Pas via api() : un 409 doit afficher le message du serveur, pas « HTTP 409 ». */
   function clearBank() {
     const audition = !!(S.preview && S.preview.path);
-    fetch('/api/bank/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const fid = folderSel;
+    const f = fid ? (S.folders || []).find((x) => x.id === fid) : null;
+    const name = (f && f.name) || 'ce dossier';
+    const body = { scope: fid ? 'folder' : 'downloads' };
+    if (fid) body.folder = fid;
+    fetch('/api/bank/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then(async (r) => {
         const d = await r.json().catch(() => null);
         if (r.status === 409) { toast((d && d.error) || 'Téléchargement en cours', 'warn'); return; }
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const n = Number(d && d.removed) || 0;
-        toast('Banque vidée — ' + n + ' fichier(s) supprimé(s)' +
-          (audition ? ' · audition coupée si son fichier était un import' : ''));
+        if (fid) {
+          const kept = Number(d && d.kept) || 0;
+          toast('Imports du dossier « ' + name + ' » supprimés — ' + n +
+            (kept > 0 ? ' · ' + kept + ' morceau(x) perso conservé(s)' : ''));
+        } else {
+          toast('Banque vidée — ' + n + ' fichier(s) supprimé(s)' +
+            (audition ? ' · audition coupée si son fichier était un import' : ''));
+        }
         refresh();
       })
       .catch((e) => {
@@ -1488,7 +1505,9 @@ const App = (() => {
     try {
       const fd = new FormData();
       for (const f of list) fd.append('files[]', f, f.name);
-      const r = await fetch('/api/import', { method: 'POST', body: fd });
+      // Dossier courant : les imports y sont rangés ('' = Tous -> général implicite).
+      const url = '/api/import' + (folderSel ? '?folder=' + encodeURIComponent(folderSel) : '');
+      const r = await fetch(url, { method: 'POST', body: fd });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json().catch(() => ({}));
       // Nouveau contrat : added + skipped (doublons byte-identiques ignorés).

@@ -336,6 +336,10 @@ def plan_sync(out: BeatInfo, incoming: BeatInfo, *, nominal_fade_start: float,
     PLAYBACK (l'horloge du moteur) via `out_start + (beat - out_start) / out_atempo`.
     Entrante : `start` en SOURCE. `atempo = bpm_out * out_atempo / bpm_in` ; les deux
     boucles ont alors le même BPM, donc les beats coïncident pendant tout le fondu.
+
+    Downbeats d'abord (1 beat sur 4, énergie max) : le kick fort tombe sur la fin de
+    la sortante, donc il s'entend. Repli sur les beats quand aucun downbeat n'est
+    assez proche (grille courte, intro, cache d'une version antérieure).
     """
     try:
         b_out, b_in = out.get("bpm"), incoming.get("bpm")
@@ -360,7 +364,9 @@ def plan_sync(out: BeatInfo, incoming: BeatInfo, *, nominal_fade_start: float,
         in_end = float(incoming.get("cue_out") or incoming.get("duration") or 0.0)
         lo = float(nominal_fade_start) - 0.75 * P_out - 1e-3
         hi = out_end - fade_len * out_atempo + 1e-3   # fade entier avant cue_out
-        cands = [b for b in beats_o if lo <= b <= hi]
+        cands = [b for b in (out.get("downbeats") or []) if lo <= b <= hi]
+        if not cands:
+            cands = [b for b in beats_o if lo <= b <= hi]
         if not cands:
             return None
         beat = min(cands, key=lambda b: abs(b - nominal_fade_start))
@@ -369,13 +375,21 @@ def plan_sync(out: BeatInfo, incoming: BeatInfo, *, nominal_fade_start: float,
             return None
         fade_start = start_src + (beat - start_src) / out_atempo
         cue_in = float(incoming.get("cue_in") or 0.0)
+        p_in = 60.0 / float(b_in)
         starts = [b for b in beats_i if b >= cue_in - 1e-3]
-        # ponytail: calibrage réel -> 1,5 beat d'intro toléré (0,75 refusait des
-        # paires valides 128/124 avec cue_in 0,19 et premier beat 0,64). Au-delà,
-        # on sauterait une vraie intro : repli crossfade classique.
-        if not starts or min(starts) - cue_in > 1.5 * (60.0 / float(b_in)):
+        dbs = [b for b in (incoming.get("downbeats") or []) if b >= cue_in - 1e-3]
+        if not starts and not dbs:
             return None
-        start = min(starts)
+        db = min(dbs) if dbs else None
+        if db is not None and db - cue_in <= 2.0 * p_in:
+            start = db                                   # temps fort : kick audible d'entrée
+        elif starts and min(starts) - cue_in <= 1.5 * p_in:
+            # ponytail: calibrage réel -> 1,5 beat d'intro toléré (0,75 refusait des
+            # paires valides 128/124 avec cue_in 0,19 et premier beat 0,64). Au-delà,
+            # on sauterait une vraie intro : repli crossfade classique.
+            start = min(starts)
+        else:
+            return None
         if in_end and start + fade_len * atempo > in_end + 1e-3:
             return None                                  # entrante trop courte pour le fondu
         return {"fade_start": float(fade_start), "start": float(start),

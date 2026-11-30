@@ -32,6 +32,8 @@ CUT = 0.35                         # durée du fondu courbe "cut" (coupe franche
 CORRUPT_SLACK = 0.25               # tolérance "EOF trop tôt" (s) vs cue_out
 END_EPS = 1e-3                     # epsilon de fin de piste : pos peut rester à 3e-14 de cue_out (arrondi float)
 DUCK = 0.25
+SYNC_ATTACK = 0.03                 # attaque de l'entrant en sync beats (s) : kick audible
+SYNC_BARS = 2.0                    # fondu sync = 2 mesures de 4 temps (borné par le crossfade)
 
 _RAM_LOCK = threading.Lock()
 _RAM_MAX = 128                     # ~65 Ko d'enveloppe par morceau (100 floats/s) -> ~8 Mo
@@ -159,7 +161,7 @@ def waveform(path: str, pixels: int, ffmpeg=_FFMPEG, data_dir="data") -> list[fl
     return (vals / peak).tolist() if peak > 0 else [0.0] * len(vals)
 
 
-def xf_gains(curve: str, pc) -> tuple[np.ndarray, np.ndarray]:
+def xf_gains(curve: str, pc, attack: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Gains (sortant, entrant) du crossfade pour une progression pc ∈ [0, 1].
 
     linear      : out+in = 1 (somme des amplitudes constante, historique)
@@ -167,15 +169,23 @@ def xf_gains(curve: str, pc) -> tuple[np.ndarray, np.ndarray]:
                   meilleur rendu sur deux morceaux non corrélés)
     smooth      : smoothstep s = 3pc²-2pc³, out = 1-s, in = s (départ/arrivée adoucis)
     cut         : gains linéaires ; c'est la DURÉE qui est raccourcie (CUT, cf. _render)
+
+    `attack` (fraction du fondu, 0..1) force l'entrant à plein gain après cette part :
+    en sync beats, le kick d'entrée empiète tout de suite sur la sortante au lieu
+    d'être noyé par 8 s d'égal-puissance. Le sortant garde son fondu normal.
     """
     pc = np.clip(np.asarray(pc, np.float32), 0.0, 1.0)
     if curve == "equal_power":
         a = pc * (np.pi / 2.0)
-        return np.cos(a).astype(np.float32), np.sin(a).astype(np.float32)
-    if curve == "smooth":
+        out, inn = np.cos(a).astype(np.float32), np.sin(a).astype(np.float32)
+    elif curve == "smooth":
         s = (pc * pc * (3.0 - 2.0 * pc)).astype(np.float32)
-        return (1.0 - s).astype(np.float32), s
-    return (1.0 - pc).astype(np.float32), pc          # linear et cut
+        out, inn = (1.0 - s).astype(np.float32), s
+    else:                                             # linear et cut
+        out, inn = (1.0 - pc).astype(np.float32), pc
+    if attack:
+        inn = np.maximum(inn, np.clip(pc / float(attack), 0.0, 1.0)).astype(np.float32)
+    return out, inn
 
 
 class _Track:
@@ -279,7 +289,7 @@ class Engine:
         self._cmds: Queue = Queue()
         self._cur: _Track | None = None
         self._nxt: _Track | None = None
-        self._fade = None                 # (f0, L, kill, audio, curve)
+        self._fade = None                 # (f0, L, kill, audio, curve, attack)
         self._fade_at = None              # début du fondu naturel (beat, horloge playback)
         self._sync = None                 # plan de sync appliqué (status) ou None
         self._beat_sync = True            # sync beats activée par défaut
@@ -395,7 +405,7 @@ class Engine:
         fading, audio = False, False
         fade = self._fade                 # une seule lecture : le mixeur peut la purger
         if fade is not None:
-            f0, L, _kill, audio, _curve = fade
+            f0, L, _kill, audio, _curve = fade[:5]
             if audio and cur is not None and cur.a is not None and cur.start is not None:
                 fading = (cur.start + cur.consumed / rate) < f0 + L
             else:
@@ -463,7 +473,7 @@ class Engine:
             if self._queue or self._nxt is not None:
                 self._skip = True        # fondu de skip dès que la suivante a des données
             else:
-                self._fade = (self._t, self._skip_len(), True, False, self._xf_curve)   # fade-out rendu puis stop
+                self._fade = (self._t, self._skip_len(), True, False, self._xf_curve, 0.0)   # fade-out rendu puis stop
         elif k == "pos":
             if self._cur is not None and self._cur.a is not None:
                 p = min(max(v, self._cur.a["cue_in"]), max(self._cur.a["cue_out"] - 0.05, 0.0))
@@ -521,7 +531,7 @@ class Engine:
             elif was_preview:
                 # stop d'audition : la file est restaurée, donc pas de toast "file vide"
                 self._empty_fired = True
-                self._fade = (self._t, self._skip_len(), True, False, self._xf_curve)
+                self._fade = (self._t, self._skip_len(), True, False, self._xf_curve, 0.0)
             elif start:
                 self._playing = True
 
@@ -600,8 +610,12 @@ class Engine:
             a = cur.a
             xf = self._xf_len()
             half = max((a["cue_out"] - a["cue_in"]) / 2.0, 0.0)
+            # fondu sync court (2 mesures) : l'entrant entre sur un downbeat près de la
+            # fin, pas 10 s avant ; le crossfade réglé reste le repli classique.
+            bpm_play = float(bo.get("bpm") or 0.0) * (getattr(cur, "atempo", 1.0) or 1.0)
+            sync_len = min(xf, SYNC_BARS * 4.0 * 60.0 / bpm_play) if bpm_play > 0 else xf
             return _beats.plan_sync(
-                bo, bi, nominal_fade_start=a["cue_out"] - min(xf, half), fade_len=xf,
+                bo, bi, nominal_fade_start=a["cue_out"] - min(sync_len, half), fade_len=sync_len,
                 out_start=cur.start, out_atempo=getattr(cur, "atempo", 1.0) or 1.0)
         except Exception:
             return None
@@ -745,7 +759,7 @@ class Engine:
             if self._nxt is not None and self._fade is None:
                 if self._skip and self._ready(self._nxt):
                     self._fade = (t0, min(self._skip_len(), max(room, TAIL)), True,
-                                  False, self._xf_curve)
+                                  False, self._xf_curve, 0.0)
                 elif (not self._skip and self._nxt.a is not None
                       and self._ready(self._nxt)):
                     fa = self._fade_at
@@ -754,7 +768,9 @@ class Engine:
                     if pos >= (fa if fa is not None else fs):
                         # fade naturel calé sur la position audio : se termine pile à cue_out
                         L = min(xf, max(room, TAIL))
-                        if L >= TAIL: self._fade = (pos, L, False, True, self._xf_curve)
+                        if L >= TAIL:
+                            self._fade = (pos, L, False, True, self._xf_curve,
+                                          SYNC_ATTACK if self._sync is not None else 0.0)
             if self._bad(cur) and not cur.corrupt_fired:
                 cur.corrupt_fired = True
                 self._ev("corrupt", {"path": cur.path}); cur.kill()
@@ -773,7 +789,8 @@ class Engine:
         # --- side fades / mixes
         gout = gin = None
         if fade is not None:
-            f0, L, kill, audio, curve = fade
+            f0, L, kill, audio, curve = fade[:5]
+            attack = fade[5] if len(fade) > 5 else 0.0   # 5-uplet historique = classique
             if L <= 0:
                 pc = np.ones(MIX, np.float32)
             elif audio:
@@ -786,7 +803,10 @@ class Engine:
             else:
                 ts = t0 + np.arange(MIX) / rate
                 pc = np.clip((ts - f0) / L, 0.0, 1.0).astype(np.float32)
-            gout, gin = xf_gains(curve, pc)   # sortant / entrant selon la courbe réglée
+            # attaque en fraction du fondu (0.03 s / 8 s en sync) : l'entrant passe
+            # à plein gain dans les 30 ms, le sortant garde son fondu jusqu'à cue_out
+            att = (attack / L) if attack and L > 0 else None
+            gout, gin = xf_gains(curve, pc, att)   # sortant / entrant selon la courbe réglée
 
         if cur is not None and cur.a is not None and cur.start is not None:
             atp = getattr(cur, "atempo", 1.0) or 1.0

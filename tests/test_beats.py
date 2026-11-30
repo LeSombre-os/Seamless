@@ -117,6 +117,40 @@ def test_plan_sync_playback_conversion():
     assert plan["fade_start"] + 6.0 <= 2.0 + (40.0 - 2.0) / 0.95 + 1e-6
 
 
+def test_plan_sync_prefers_downbeats():
+    """Downbeats d'abord : le kick fort de l'entrante tombe sur la fin de la sortante.
+    Sortante : 22,0 (downbeat) et non 20,5 (beat le plus proche de nominal_fade_start).
+    Entrante : 2,3 (downbeat) et non 1,8 (premier beat après cue_in)."""
+    out = manual(bpm=120.0, cue_out=40.0)
+    inc = manual(bpm=120.0, cue_out=40.0, cue_in=1.5,
+                 beats_list=[round(0.3 + 0.5 * i, 4) for i in range(80)])
+    plan = plan_sync(out, inc, nominal_fade_start=20.4, fade_len=8.0, out_start=0.0)
+    assert plan is not None
+    assert plan["fade_start"] == pytest.approx(22.0, abs=1e-6)
+    assert min(abs(plan["fade_start"] - x) for x in out["downbeats"]) < 1e-6
+    assert plan["start"] == pytest.approx(2.3, abs=1e-6)
+    assert min(abs(plan["start"] - x) for x in inc["downbeats"]) < 1e-6
+    # sortante étirée : fade_start est en playback, le beat source reste un downbeat
+    plan2 = plan_sync(out, inc, nominal_fade_start=20.4, fade_len=8.0,
+                      out_start=2.0, out_atempo=0.95)
+    assert plan2 is not None
+    src = 2.0 + (plan2["fade_start"] - 2.0) * 0.95
+    assert min(abs(src - x) for x in out["downbeats"]) < 1e-6
+    assert plan2["start"] == pytest.approx(2.3, abs=1e-6)
+
+
+def test_plan_sync_repli_sur_les_beats_sans_downbeats():
+    """Downbeats absents (grille courte / cache v1.2) : repli sur les beats, comme avant."""
+    out = manual(bpm=120.0, cue_out=40.0); out["downbeats"] = []
+    inc = manual(bpm=120.0, cue_out=40.0, cue_in=1.5,
+                 beats_list=[round(0.3 + 0.5 * i, 4) for i in range(80)])
+    inc["downbeats"] = []
+    plan = plan_sync(out, inc, nominal_fade_start=20.4, fade_len=8.0, out_start=0.0)
+    assert plan is not None
+    assert plan["fade_start"] == pytest.approx(20.5, abs=1e-6)
+    assert plan["start"] == pytest.approx(1.8, abs=1e-6)
+
+
 def test_plan_sync_tolerates_one_beat_intro():
     """Calibrage : premier beat entrant à 1,0 P de cue_in -> plan valide (pas None)."""
     out = manual(bpm=128.0, cue_out=40.0)

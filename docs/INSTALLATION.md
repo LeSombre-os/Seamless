@@ -1,4 +1,4 @@
-# INSTALLATION — Seamless v1.2 (Linux + Windows)
+# INSTALLATION — Seamless v1.2.1 (Linux + Windows)
 
 Guide complet : prérequis, installation automatique, vérification, dépannage,
 installation manuelle et désinstallation. Pour le fonctionnement et les raccourcis,
@@ -480,4 +480,4 @@ ffmpeg/ALSA, communs à d'autres applications).
 
 - [README](../README.md) — fonctionnalités, raccourcis, architecture.
 - [PORTABILITE.md](PORTABILITE.md) — backends audio, matrice Linux/Windows/macOS, limites.
-- [CONTRATS.md](CONTRATS.md) — API, moteur, beat sync et pré-analyse (v1.2).
+- [CONTRATS.md](CONTRATS.md) — API, moteur, beat sync et pré-analyse (v1.2.1).

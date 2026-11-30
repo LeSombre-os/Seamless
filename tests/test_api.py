@@ -1032,3 +1032,101 @@ def test_autofill_empty_event_throttled(tmp_path):
     finally:
         srv._pub = real
     assert events.count("autofill_empty") == 1
+
+
+# ---------------- v1.2.1 : imports dans le dossier courant + clear par dossier ----
+def _import(app, wav, folder=None):
+    """POST /api/import (multipart) avec le dossier virtuel en query string."""
+    url = "/api/import" + ("?folder=" + urllib.parse.quote(folder) if folder else "")
+    return TestClient(app).post(
+        url, files=[("files", (Path(wav).name, Path(wav).read_bytes(), "audio/wav"))])
+
+
+def test_import_dans_dossier_courant(tmp_path):
+    """?folder=<id> : les fichiers importés (et doublons retrouvés) sont rangés dedans."""
+    app, _p, _mdir, ddir, _dfl = app_for(tmp_path, files=1)
+    st, r = _lib(app, action="create_folder", name="Chill")
+    fid = _folder_named(r["folders"], "Chill")["id"]
+    f = tmp_path / "Chill.wav"; make_wav(f, f=660)
+    r = _import(app, f, fid)
+    assert r.status_code == 200 and r.json()["added"] == 1 and r.json()["folder"] == fid
+    dest = str(Path(ddir) / "imports" / "Chill.wav")
+    assert wait_for(lambda: (_bank_row(app, dest) or {}).get("folder") == fid), "rangé dans Chill"
+    r = _import(app, f, fid)                       # doublon byte-identique : chemin retrouvé
+    assert r.status_code == 200 and r.json()["added"] == 0 and r.json()["skipped"] == 1
+    assert (_bank_row(app, dest) or {}).get("folder") == fid
+
+
+def test_import_sans_dossier_reste_general(tmp_path):
+    """Sans ?folder : comportement inchangé (général implicite), aucun champ folder."""
+    app, _p, _mdir, ddir, _dfl = app_for(tmp_path, files=1)
+    f = tmp_path / "Simple.wav"; make_wav(f, f=770)
+    r = _import(app, f)
+    assert r.status_code == 200 and r.json()["added"] == 1 and "folder" not in r.json()
+    dest = str(Path(ddir) / "imports" / "Simple.wav")
+    assert wait_for(lambda: (_bank_row(app, dest) or {}).get("folder") == "general"), "général"
+
+
+def test_bank_clear_scope_folder(tmp_path):
+    """scope folder : seul le dossier visé est vidé (récursif), les autres restent."""
+    app, _p, _mdir, ddir, _dfl = app_for(tmp_path, files=1)
+    st, r = _lib(app, action="create_folder", name="A")
+    fa = _folder_named(r["folders"], "A")["id"]
+    st, r = _lib(app, action="create_folder", name="B")
+    fb = _folder_named(r["folders"], "B")["id"]
+    for name, freq, fid in (("A1", 660, fa), ("B1", 880, fb)):
+        f = tmp_path / (name + ".wav"); make_wav(f, f=freq)
+        assert _import(app, f, fid).status_code == 200
+    ia = str(Path(ddir) / "imports" / "A1.wav")
+    ib = str(Path(ddir) / "imports" / "B1.wav")
+    assert wait_for(lambda: (_bank_row(app, ia) or {}).get("folder") == fa
+                    and (_bank_row(app, ib) or {}).get("folder") == fb), "imports rangés"
+    st, r = js(app, "POST", "/api/bank/clear", {"scope": "folder", "folder": fa})
+    assert st == 200 and r["removed"] == 1 and r["kept"] == 0 and r["folder"] == fa, (st, r)
+    assert not Path(ia).exists() and Path(ib).exists()
+    assert wait_for(lambda: _bank_row(app, ia) is None), "banque purgée"
+    assert _bank_row(app, ib)["folder"] == fb
+
+
+def test_bank_clear_scope_folder_conserve_perso(tmp_path):
+    """Musique perso (hors downloads/) du dossier : conservée, comptée dans kept."""
+    app, (pa,), _mdir, ddir, _dfl = app_for(tmp_path, files=1)
+    assert wait_for(lambda: _bank_row(app, pa) is not None), "scan musique"
+    st, r = _lib(app, action="create_folder", name="Mix")
+    fid = _folder_named(r["folders"], "Mix")["id"]
+    assert _lib(app, action="assign", paths=[pa], folder=fid)[0] == 200
+    f = tmp_path / "Import Mix.wav"; make_wav(f, f=660)
+    assert _import(app, f, fid).status_code == 200
+    imp = str(Path(ddir) / "imports" / "Import Mix.wav")
+    assert wait_for(lambda: (_bank_row(app, imp) or {}).get("folder") == fid), "import rangé"
+    st, r = js(app, "POST", "/api/bank/clear", {"scope": "folder", "folder": fid})
+    assert st == 200 and r["removed"] == 1 and r["kept"] == 1, (st, r)
+    assert not Path(imp).exists() and Path(pa).exists()      # jamais la musique perso
+    assert _bank_row(app, pa)["folder"] == fid               # rangement intact
+
+
+def test_bank_clear_scope_downloads_inchange(tmp_path):
+    """scope downloads (défaut) : tout downloads/ vidé, kept nul, folder null."""
+    app, _p, _mdir, ddir, dfl = app_for(tmp_path, files=1)
+    sub = Path(ddir) / "imports"; sub.mkdir(exist_ok=True)
+    d = sub / "dl.wav"; make_wav(d, f=660)
+    srv = srv_of(app)
+    srv._scan([str(ddir)])
+    assert wait_for(lambda: str(d) in {r["path"] for r in srv.bank_rows()}), "scan downloads"
+    st, r = js(app, "POST", "/api/bank/clear", {"scope": "downloads"})
+    assert st == 200 and r["removed"] == 2 and r["kept"] == 0 and r["folder"] is None, (st, r)
+    assert not Path(dfl).exists() and not d.exists()
+
+
+def test_import_et_clear_dossier_inconnu(tmp_path):
+    """Dossier inconnu (ou absent) : 400, aucune écriture, aucun fichier supprimé."""
+    app, _p, _mdir, ddir, dfl = app_for(tmp_path, files=1)
+    f = tmp_path / "X.wav"; make_wav(f, f=660)
+    r = _import(app, f, "f_inconnu")
+    assert r.status_code == 400 and "dossier inconnu" in r.json()["error"]
+    assert not (Path(ddir) / "imports" / "X.wav").exists()   # validé avant toute écriture
+    st, r = js(app, "POST", "/api/bank/clear", {"scope": "folder", "folder": "f_inconnu"})
+    assert st == 400 and "dossier inconnu" in r["error"]
+    st, r = js(app, "POST", "/api/bank/clear", {"scope": "folder"})
+    assert st == 400 and "dossier inconnu" in r["error"]
+    assert Path(dfl).exists()
