@@ -41,4 +41,6 @@ Le commit `2394d4e` a été poussé sur `V2`. Le run GitHub Actions [49379024602
 - `Sanitizer (address)`, `Sanitizer (thread)` : verts.
 - `Miri` : vert.
 
+Le run suivant, [49379301101](https://github.com/LeSombre-os/Seamless/actions/runs/49379301101) (commit `ebc15a9`), a annulé le job `Test (macos-latest)` après 15 minutes d'attente en file, sans exécuter la moindre étape : capacité insuffisante des runners macOS arm64. Les autres jobs étaient verts. La matrice CI utilise désormais `macos-15-intel` pour éviter cette file d'attente ; le run final est vérifié après le commit de correction.
+
 Le rapport initial et ce suivi ne remplacent pas la validation utilisateur de fin de phase.

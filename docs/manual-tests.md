@@ -189,7 +189,7 @@ gh run view $runId --log
 - Le workflow se déclenche sur le push de `V2`.
 - Les jobs suivants sont **tous verts** :
   - `Format` (Ubuntu) : `cargo fmt --all -- --check` ;
-  - `Test (ubuntu-latest)`, `Test (macos-latest)`, `Test (windows-latest)` : Clippy `-D warnings`, tests, build release ;
+  - `Test (ubuntu-latest)`, `Test (macos-15-intel)`, `Test (windows-latest)` : Clippy `-D warnings`, tests, build release ;
   - `Sanitizer (address)` et `Sanitizer (thread)` (Ubuntu, nightly) ;
   - `Miri` (Ubuntu, nightly).
 - **UBSan** n'est pas exposé par `rustc` ; la couverture UB est assurée par Miri et les contrôles d'overflow (`ADR-002`).
