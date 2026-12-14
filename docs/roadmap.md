@@ -4,7 +4,7 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 
 ## Phase 0 — Fondations projet et dépôt GitHub
 
-**Statut : en cours**
+**Statut : validée techniquement — en attente de validation utilisateur**
 
 - [x] Audit du dépôt existant (`docs/AUDIT-DEPOT.md`)
 - [x] Stratégie de dépôt appliquée : branche `V2`, archive `legacy/v1.2.1/`, `main` intacte (`docs/ADR-001-strategie-depot.md`)
@@ -13,14 +13,14 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 - [x] `rustfmt`, `clippy`, presets sanitizers, Miri
 - [x] `.github/workflows/ci.yml` : build, tests, sanitizers, format sur `push` et `pull_request`
 - [x] `.gitignore` et `.gitattributes` (LFS pour les modèles)
-- [ ] CI verte sur le commit poussé (3 OS)
+- [x] CI verte sur le commit poussé (3 OS)
 - [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo build --release` OK
 - [x] Revue `code-reviewer` avant push (`docs/reviews/`) et corrections vérifiées
 
 **Critères d'acceptation**
-- [ ] CI passe sur le commit poussé (Ubuntu, macOS, Windows).
+- [x] CI passe sur le commit poussé (Ubuntu, macOS, Windows).
 - [x] Build local + tests + format OK.
-- [ ] Aucun secret, aucun binaire de build commité.
+- [x] Aucun secret, aucun binaire de build commité.
 
 > **UBSan** : non exposé par `rustc` ; remplacé par Miri et les contrôles d'overflow (`ADR-002`).
 

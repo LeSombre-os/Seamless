@@ -32,6 +32,13 @@
 - `main` et `origin/main` : `341929b`.
 - Aucun secret, binaire de build, `target/`, chemin absolu ou `.onnx` dans l'index.
 
-## Limites
+## Résultat CI
 
-Les jobs GitHub Actions (3 OS, sanitizers ASan/TSan, Miri) n'ont pas encore tourné : ils seront vérifiés sur le commit poussé, conformément au critère d'acceptation de la Phase 0.
+Le commit `2394d4e` a été poussé sur `V2`. Le run GitHub Actions [49379024602](https://github.com/LeSombre-os/Seamless/actions/runs/49379024602) est **vert** :
+
+- `Format` : vert.
+- `Test (ubuntu-latest)`, `Test (macos-latest)`, `Test (windows-latest)` : verts.
+- `Sanitizer (address)`, `Sanitizer (thread)` : verts.
+- `Miri` : vert.
+
+Le rapport initial et ce suivi ne remplacent pas la validation utilisateur de fin de phase.

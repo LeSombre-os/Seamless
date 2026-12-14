@@ -110,6 +110,6 @@
 - [x] **Étape 3 : `cargo test --all-targets --all-features`**
 - [x] **Étape 4 : `cargo build --release`**
 - [x] **Étape 5 : `git status` + `git diff --stat` ; vérifier qu'aucun secret/binaire n'est inclus**
-- [ ] **Étape 6 : Commit `chore: initialisation du projet Rust V2`**
-- [ ] **Étape 7 : `git push -u origin V2`**
-- [ ] **Étape 8 : Attendre la CI GitHub et corriger si rouge**
+- [x] **Étape 6 : Commit `chore: initialisation du projet Rust V2`**
+- [x] **Étape 7 : `git push -u origin V2`**
+- [x] **Étape 8 : Attendre la CI GitHub et corriger si rouge**
