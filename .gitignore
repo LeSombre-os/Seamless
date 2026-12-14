@@ -1,0 +1,40 @@
+# Artefacts de build Rust
+/target/
+**/*.rs.bk
+
+# Débogage et binaires
+*.pdb
+*.dSYM
+
+# Fichiers système
+.DS_Store
+Thumbs.db
+
+# Caches Python de l'archive legacy (non exécutée)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Gros fixtures audio locaux (les petits fixtures versionnés restent suivis)
+/tests/fixtures/large/
+
+# Données locales : bibliothèque, téléchargements, musique
+/data/
+/downloads/
+/music/
+
+# Secrets : ne jamais committer ; .env.example sert de modèle
+.env
+.env.*
+!.env.example
+
+# Éditeurs
+.idea/
+.vscode/
+
+# Logs
+*.log
+
+# Modèles ONNX : suivis via Git LFS (voir .gitattributes), ne pas ignorer.

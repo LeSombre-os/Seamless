@@ -1,0 +1,22 @@
+# Normalisation : LF par défaut, texte auto-détecté
+* text=auto eol=lf
+
+# Binaires : aucune conversion de fin de ligne
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.wav binary
+*.mp3 binary
+*.flac binary
+*.ogg binary
+*.mp4 binary
+*.mkv binary
+
+# Git LFS : modèles ONNX
+*.onnx filter=lfs diff=lfs merge=lfs -text
+
+# Scripts Windows : CRLF obligatoire
+*.ps1 text eol=crlf
+*.cmd text eol=crlf

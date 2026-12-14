@@ -1,0 +1,85 @@
+# Roadmap — Seamless V2
+
+Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI verte → push sur `V2` → validation utilisateur. Aucune phase suivante sans tous les critères cochés.
+
+## Phase 0 — Fondations projet et dépôt GitHub
+
+**Statut : en cours**
+
+- [x] Audit du dépôt existant (`docs/AUDIT-DEPOT.md`)
+- [x] Stratégie de dépôt appliquée : branche `V2`, archive `legacy/v1.2.1/`, `main` intacte (`docs/ADR-001-strategie-depot.md`)
+- [x] ADR stack Rust (`docs/ADR-000-stack.md`)
+- [x] Squelette Rust compilant (`Cargo.toml`, `src/lib.rs`, `src/main.rs`, `tests/smoke.rs`)
+- [x] `rustfmt`, `clippy`, presets sanitizers, Miri
+- [x] `.github/workflows/ci.yml` : build, tests, sanitizers, format sur `push` et `pull_request`
+- [x] `.gitignore` et `.gitattributes` (LFS pour les modèles)
+- [ ] CI verte sur le commit poussé (3 OS)
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo build --release` OK
+- [x] Revue `code-reviewer` avant push (`docs/reviews/`) et corrections vérifiées
+
+**Critères d'acceptation**
+- [ ] CI passe sur le commit poussé (Ubuntu, macOS, Windows).
+- [x] Build local + tests + format OK.
+- [ ] Aucun secret, aucun binaire de build commité.
+
+> **UBSan** : non exposé par `rustc` ; remplacé par Miri et les contrôles d'overflow (`ADR-002`).
+
+## Phase 1 — Cœur audio + UI minimale + analyse BPM/Key
+
+**Statut : à venir**
+
+- Backends audio : ASIO (Windows), CoreAudio (macOS), ALSA + JACK (Linux)
+- Deux devices simultanés Master + Cue, callback lock-free, buffers 64/128/256
+- Deck : Play/Pause/Stop/Seek, décodage MP3/WAV/FLAC/AIFF/OGG/AAC, pitch ±8/±16/±50 %
+- Mixage : EQ 3 bandes full kill, filtre bipolaire, crossfader A/B/Thru (Smooth/Scratch/Dip), limiteur brickwall, vu-mètres
+- Analyse offline : BPM (autocorrélation + peak-picking, ±0.5 BPM), tonalité chromagram + Krumhansl-Schmuckler (Camelot), beatgrid, énergie
+- UI minimale : 2 platines, crossfader, EQ, filtre, pitch, Play/Cue, waveforms ≥ 60 FPS (OpenGL/wgpu), colorisation Low/Mid/High, overview cliquable, mode sombre
+- Critères : latence < 10 ms, zéro xrun 10 min, BPM ≥ 95 %, tonalité ≥ 80 %, limiteur ≤ -0.3 dBFS, zéro allocation callback, waveforms ≥ 60 FPS, coverage ≥ 60 % sur `audio/` et `analysis/`.
+
+## Phase 2 — Précision, time-stretch et performance
+
+**Statut : à venir**
+
+- Key Lock RubberBand (R3 offline, R2 temps réel), pitch ±12 demi-tons, brake/start, scratch haute résolution
+- Sync tempo + phase, master deck manuel/auto
+- Performance pads : 8 hot cues persistés, loops 1/32→32, loop roll, beat jump, slip, slicer 8 tranches
+- Beatgrid avancée : décalage, espacement, ancres, tap tempo
+- Critères : dérive tonale < 5 cents sur ±20 %, scratch sans clic, sync < 1 ms sur 60 s, hot cues persistés, loop roll + slip validés.
+
+## Phase 3 — Bibliothèque, YouTube Music, Automix
+
+**Statut : à venir**
+
+- SQLite versionné + migrations, import massif parallèle, doublons, ID3v2.3/2.4, pochettes MusicBrainz/Cover Art Archive
+- Crates, playlists, smart playlists, drag & drop, tri multi-colonnes, recherche floue
+- Aide à la sélection BPM ±3 %, Camelot compatible, historique, automix fade/cut/tempo match
+- YouTube Music : OAuth 2.0, tokens chiffrés libsodium, recherche/playlists, `yt-dlp` sandboxé, cache AES-GCM, avertissement CGU
+- Critères : import 10k < 2 min, DB < 500 Mo, smart playlists correctes, automix 5 morceaux sans silence/clic, OAuth + recherche + lecture OK.
+
+## Phase 4 — Effets, Sampler, Stems IA, 4 platines
+
+**Statut : à venir**
+
+- Sound Color FX (Filter, Noise, Jet, Space), Beat FX BPM-sync (Echo, Delay, Reverb, Flanger, Phaser, Bitcrusher, Gate, Roll, Spiral, Trans)
+- 3 effets/deck + 3 master, dry/wet, VST3/AU sandboxé
+- Sampler 16 pads × 8 banques, one-shot/loop/gate, routage Master + Cue, sync BPM, loop recorder
+- Stems IA temps réel : Demucs v4 htdemucs ONNX, fenêtre 2 s / overlap 0.5 s, GPU ou CPU ≥ 1× temps réel, 4 bus, EQ/filtre/volume par stem
+- Mode 4 platines vue Pro
+- Critères : 3 effets/deck CPU audio < 5 %, stems ≥ 1× temps réel CPU, stems EQ fonctionnel, 4 platines stables 30 min.
+
+## Phase 5 — Matériel : MIDI, HID, DVS, MIDI Learn
+
+**Statut : à venir**
+
+- MIDI/HID, mapping JSON versionné hot-reload, MIDI Learn, LED feedback, écrans jogwheel Pioneer/Denon/Numark
+- Lua 5.4 sandboxé, API deck/fx, quota d'instructions
+- DVS Serato/Traktor/VirtualDJ, entrée phono, précision < 2 ms
+- Critères : contrôleur MIDI mock end-to-end, MIDI Learn persisté, DVS < 2 ms.
+
+## Phase 6 — Enregistrement, Broadcast, Vidéo, Karaoké
+
+**Statut : à venir**
+
+- Master WAV 24-bit / MP3 320 / FLAC, `.cue`, Icecast/Shoutcast, capture OBS documentée
+- Vidéo OpenGL/Vulkan/DirectX, MP4/MKV/AVI/MOV, karaoké MP3+G/CDG, transitions sync crossfader, shaders LUT/blur/glitch, visualizers FFT, plein écran
+- Critères : WAV sans drop, cue valide, Icecast audible (test manuel), vidéo/audio sync ±1 frame, karaoké lisible.

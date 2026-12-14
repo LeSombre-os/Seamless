@@ -1,0 +1,15 @@
+[package]
+name = "seamless"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+description = "Seamless V2 — logiciel de DJ temps réel"
+repository = "https://github.com/LeSombre-os/Seamless"
+readme = "README.md"
+
+[dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
