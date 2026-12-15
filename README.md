@@ -7,30 +7,55 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 ## État
 
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
-- Les phases 1 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
+- **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall, décodage Symphonia, analyse BPM/tonalité/forme d'onde et interface egui. Les sorties matérielles et les objectifs de latence restent à valider manuellement.
+- Les phases 2 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
+
+## Fonctionnalités Phase 1
+
+- Moteur temps réel sans allocation dans le callback (`cargo test --test no_alloc`).
+- Deux platines avec ring buffers lock-free, lecture/pause/stop et cue au début.
+- EQ 3 bandes avec kill, filtre bipolaire résonant, crossfader Smooth/Scratch/Dip, mode Thru.
+- Limiteur brickwall master à -0,3 dBFS avec look-ahead de 1,5 ms minimum.
+- Décodage MP3, WAV, FLAC, AIFF, OGG/Vorbis, AAC/M4A via `symphonia`.
+- Analyse BPM, tonalité Camelot, énergie et forme d'onde colorisée low/mid/high.
+- Interface sombre egui, chargement par champ de chemin ou glisser-déposer, choix du backend et des périphériques, compteurs FPS/xruns.
+- Backends `cpal` : WASAPI, CoreAudio, ALSA ; ASIO et JACK sont optionnels.
+
+## Limites connues de la Phase 1
+
+- `Seek`, boucle et pitch sont des placeholders : le pitch n'est pas encore appliqué au flux audio.
+- Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.
+- La latence réelle, l'absence d'xrun sur 10 minutes, le rendu à 60 FPS et la précision BPM/tonalité sur un corpus réel doivent être mesurés sur matériel, conformément à [`docs/manual-tests.md`](docs/manual-tests.md).
+- ASIO nécessite le SDK Steinberg et n'est pas compilé par la CI par défaut.
+- La taille de buffer audio n'est pas exposée : cpal choisit la configuration du périphérique.
+- L'analyse est streamée par blocs ; le beatgrid est initial et non éditable, sans gestion ½/×2 (Phase 2).
+- Les formats autres que WAV ne sont pas couverts par une fixture automatisée ; ils relèvent de `MT-P1-02`.
 
 ## Stack
 
-- **Rust stable** (édition 2021)
-- Cible : `cpal`, `rubberband`, `egui`/`wgpu`, `ort`, `rusqlite`, `midir`, `hidapi`
-- CI : GitHub Actions, matrice Ubuntu / macOS / Windows, `rustfmt`, `clippy`, sanitizers
+- **Rust stable**, MSRV 1.95
+- `cpal`, `symphonia`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`
+- CI : GitHub Actions, matrice Ubuntu / macOS / Windows, `rustfmt`, `clippy`, sanitizers, Miri, couverture ≥ 60 % sur le code testable
 
 ## Démarrage
 
 ```bash
 cargo run
-cargo test
+cargo test --all-targets
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets -- -D warnings
 cargo build --release
+cargo llvm-cov --all-targets --ignore-filename-regex '(ui/|main\.rs)' --fail-under-lines 60
 ```
+
+ASIO/JACK ne sont pas activés par défaut. Pour ASIO, définir `CPAL_ASIO_DIR` vers le SDK Steinberg puis compiler avec `--features asio` ; cette variante n'est pas couverte par la CI.
 
 ## Documentation
 
 - [`docs/SPEC-V2.md`](docs/SPEC-V2.md) — spécification complète
-- [`docs/AUDIT-DEPOT.md`](docs/AUDIT-DEPOT.md) — audit de la v1.2.1
 - [`docs/ADR-000-stack.md`](docs/ADR-000-stack.md) — choix Rust
 - [`docs/ADR-001-strategie-depot.md`](docs/ADR-001-strategie-depot.md) — branche `V2`
+- [`docs/ADR-003-cpal.md`](docs/ADR-003-cpal.md) — sortie audio
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — architecture cible
 - [`docs/roadmap.md`](docs/roadmap.md) — phases et critères d'acceptation
 - [`docs/manual-tests.md`](docs/manual-tests.md) — scénarios manuels

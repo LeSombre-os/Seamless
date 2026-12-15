@@ -14,7 +14,7 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 - [x] `.github/workflows/ci.yml` : build, tests, sanitizers, format sur `push` et `pull_request`
 - [x] `.gitignore` et `.gitattributes` (LFS pour les modèles)
 - [x] CI verte sur le commit poussé (3 OS)
-- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo build --release` OK
+- [x] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release` OK
 - [x] Revue `code-reviewer` avant push (`docs/reviews/`) et corrections vérifiées
 
 **Critères d'acceptation**
@@ -26,15 +26,23 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 
 ## Phase 1 — Cœur audio + UI minimale + analyse BPM/Key
 
-**Statut : à venir**
+**Statut : implémentée localement — validation matérielle et CI en attente**
 
-- Backends audio : ASIO (Windows), CoreAudio (macOS), ALSA + JACK (Linux)
-- Deux devices simultanés Master + Cue, callback lock-free, buffers 64/128/256
-- Deck : Play/Pause/Stop/Seek, décodage MP3/WAV/FLAC/AIFF/OGG/AAC, pitch ±8/±16/±50 %
-- Mixage : EQ 3 bandes full kill, filtre bipolaire, crossfader A/B/Thru (Smooth/Scratch/Dip), limiteur brickwall, vu-mètres
-- Analyse offline : BPM (autocorrélation + peak-picking, ±0.5 BPM), tonalité chromagram + Krumhansl-Schmuckler (Camelot), beatgrid, énergie
-- UI minimale : 2 platines, crossfader, EQ, filtre, pitch, Play/Cue, waveforms ≥ 60 FPS (OpenGL/wgpu), colorisation Low/Mid/High, overview cliquable, mode sombre
-- Critères : latence < 10 ms, zéro xrun 10 min, BPM ≥ 95 %, tonalité ≥ 80 %, limiteur ≤ -0.3 dBFS, zéro allocation callback, waveforms ≥ 60 FPS, coverage ≥ 60 % sur `audio/` et `analysis/`.
+- [x] Backends `cpal` : WASAPI, CoreAudio, ALSA ; ASIO et JACK optionnels. ASIO requiert le SDK Steinberg et reste à valider sur matériel.
+- [x] Deux streams Master + Cue, callback lock-free, ring buffers `rtrb`; la taille de buffer est celle du périphérique, le choix 64/128/256 reste à exposer.
+- [x] Deck : Play/Pause/Stop, décodage MP3/WAV/FLAC/AIFF/OGG/AAC/M4A, cue au début. Seek, boucle et pitch sont des placeholders.
+- [x] Mixage : EQ 3 bandes full kill, filtre bipolaire, crossfader A/B/Thru (Smooth/Scratch/Dip), limiteur brickwall, vu-mètres.
+- [x] Analyse offline : BPM, tonalité chromagramme + Krumhansl-Schmuckler (Camelot), beatgrid initiale sur la durée (édition, décalage et gestion ½/×2 reportés en Phase 2), énergie, forme d'onde low/mid/high.
+- [x] UI minimale : 2 platines, crossfader, EQ, filtre, pitch, Play/Cue, waveform OpenGL via egui/Glow, mode sombre, FPS/xruns.
+- [x] Tests locaux : 74 tests verts avec `app` (67 lib + 7 intégration), 41 sans features par défaut, zéro allocation et zéro désallocation sur 1000 rendus, clippy et fmt verts.
+- [ ] Latence < 10 ms mesurée sur matériel réel.
+- [ ] Zéro xrun sur 10 minutes.
+- [ ] Corpus réel de 10 morceaux : BPM ≥ 95 %, tonalité ≥ 80 %.
+- [ ] Waveforms à 60 FPS sur 5 minutes.
+- [x] Coverage ≥ 60 % sur `audio/` et `analysis/` : mesure locale `audio/backend` 60,57 %, `audio/decode` 63,11 %, `audio/engine` 93,12 % (agrégat `audio/` ≈ 73,4 %), `analysis/` > 95 %. Job CI `Coverage` ajouté (seuil global testable 60 %).
+- [ ] CI verte sur le commit poussé (3 OS).
+
+**Critères d'acceptation** : limiteur ≤ -0,3 dBFS (test automatisé), zéro allocation callback (test automatisé), CI verte, puis validation matérielle des points ci-dessus.
 
 ## Phase 2 — Précision, time-stretch et performance
 

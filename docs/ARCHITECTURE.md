@@ -6,7 +6,7 @@ Seamless V2 est une application desktop native en Rust, local-first, organisée 
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ UI (egui/wgpu) — ≥ 60 FPS                                    │
+│ UI (egui/Glow) — ≥ 60 FPS                                     │
 │  vues Starter / Essentials / Pro / Performance / Video      │
 └───────────────┬─────────────────────────────────────────────┘
                 │ commandes + ring buffers lock-free
@@ -41,24 +41,25 @@ Seamless V2 est une application desktop native en Rust, local-first, organisée 
 4. **Limiteur brickwall master** toujours actif : ceiling `-0.3 dBFS`, look-ahead ≥ `1.5 ms`.
 5. **Décodage en amont** : thread dédié → ring buffer → callback. Jamais de décodage dans le callback.
 6. **Xruns** comptés atomiquement et exposés à l'UI ; aucun log dans le callback.
-7. **Analyse, DB, IA, réseau** dans des threads à priorité plus basse, jamais bloquants pour l'UI.
+7. **Analyse, DB, IA, réseau** dans des threads dédiés, jamais bloquants pour l'UI ; la priorité système n'est pas abaissée en Phase 1 (limite connue).
 
 ## Modules
 
 | Module | Responsabilité | Phase |
 | --- | --- | --- |
-| `core` | types partagés, commandes, événements, configuration | 0–1 |
-| `audio` | backends, deck, mixer, DSP, effets, stems, sync | 1–4 |
-| `analysis` | BPM, beatgrid, tonalité, structure, énergie | 1–2 |
+| `dsp` | biquads, EQ 3 bandes, filtre bipolaire, crossfader, limiteur, meters | 1 |
+| `deck` | consommation du ring buffer, état de lecture, underruns | 1 |
+| `audio` | backends cpal, décodage Symphonia, moteur de mixage | 1–4 |
+| `analysis` | BPM, beatgrid, tonalité, énergie, forme d'onde | 1–2 |
 | `library` | SQLite, migrations, ID3, crates, smart playlists | 3 |
 | `streaming` | YouTube Music OAuth, cache chiffré, yt-dlp sandboxé | 3 |
 | `controller` | MIDI, HID, mapping JSON, Lua sandboxé | 5 |
 | `dvs` | décodage timecode Serato/Traktor/VirtualDJ | 5 |
-| `ui` | rendu egui/wgpu, waveforms, vu-mètres, vues | 1, 4 |
+| `ui` | rendu egui/Glow, waveforms, vu-mètres, vues | 1, 4 |
 | `video` | décodage/rendu vidéo, karaoké, shaders, visualizers | 6 |
 | `broadcast` | WAV/MP3/FLAC, cue, Icecast/Shoutcast | 6 |
 
-La Phase 0 ne crée que `src/lib.rs` et `src/main.rs`. Les modules sont ajoutés phase par phase, avec tests et ADR si une dépendance est introduite.
+La Phase 1 crée `src/dsp/`, `src/deck/`, `src/analysis/`, `src/audio/` et `src/ui/`. Les modules `library`, `streaming`, `controller`, `dvs`, `video` et `broadcast` seront ajoutés phase par phase, avec tests et ADR si une dépendance est introduite.
 
 ## Flux audio
 
@@ -69,16 +70,16 @@ Fichier / flux
 Ring buffer lock-free
    │
    ▼
-Callback audio (cpal) ──► Deck DSP (pitch, time-stretch, EQ, filtre, effets)
+Callback audio (cpal) ──► Deck DSP (EQ 3 bandes, filtre, volume)
    │
    ▼
-Mixage (crossfader A/B/Thru, sampler, stems)
+Mixage (crossfader A/B/Thru)
    │
+   ├──► CueDevice (Phase 1 : deck B pré-crossfader)
    ▼
 Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
    │
-   ├──► MasterDevice
-   └──► CueDevice (routing PFL)
+   └──► MasterDevice
 ```
 
 ## Stockage
@@ -100,4 +101,5 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
 - Tests unitaires par module + tests d'intégration + scénarios manuels dans `docs/manual-tests.md`.
 - CI GitHub Actions sur `push` et `pull_request` : Ubuntu, macOS, Windows.
 - `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, sanitizers, Miri.
-- Couverture ≥ 60 % sur `audio/` et `analysis/` à partir de la Phase 1.
+- Les sanitizers utilisent `--no-default-features --features audio` (moteur, décodage, callbacks) ; Miri reste sur `--no-default-features` car cpal/eframe reposent sur des FFI non supportées.
+- Couverture ≥ 60 % sur `audio/` et `analysis/` à partir de la Phase 1 : mesurée à ≈ 73,4 % pour `audio/` et > 95 % pour `analysis/` ; le job CI `Coverage` vérifie le seuil global testable. ASIO/JACK et le matériel réel relèvent des tests manuels.

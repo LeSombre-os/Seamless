@@ -2,13 +2,34 @@
 name = "seamless"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.95"
 license = "MIT"
 description = "Seamless V2 — logiciel de DJ temps réel"
 repository = "https://github.com/LeSombre-os/Seamless"
 readme = "README.md"
 
+[features]
+default = ["app"]
+audio = ["dep:cpal", "dep:symphonia"]
+ui = ["dep:eframe"]
+app = ["audio", "ui"]
+asio = ["audio", "cpal/asio"]
+jack = ["audio", "cpal/jack"]
+
+[[bin]]
+name = "seamless"
+path = "src/main.rs"
+required-features = ["ui"]
+
 [dependencies]
+rtrb = "0.4.1"
+rustfft = "6.4.1"
+cpal = { version = "0.18.2", optional = true }
+symphonia = { version = "0.6.1", features = ["all"], optional = true }
+eframe = { version = "0.38.0", optional = true, default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+
+[dev-dependencies]
+hound = "3.5.1"
 
 [profile.release]
 lto = "thin"

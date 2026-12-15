@@ -2,7 +2,7 @@
 
 ## Périmètre
 
-Ce document couvre **uniquement la Phase 0** : fondations du projet Rust, chaîne d'outils, archive de la v1.2.1, hygiène Git et CI. Les scénarios audio, UI et bibliothèque seront ajoutés aux phases suivantes (voir la dernière section).
+Ce document couvre les **phases 0 et 1** : fondations du projet Rust, chaîne d'outils, archive de la v1.2.1, hygiène Git, CI, puis moteur audio, UI et analyse. Les scénarios des phases 2 à 6 seront ajoutés au moment de leur implémentation (voir la dernière section).
 
 Tous les scénarios se déroulent à la racine du dépôt, sur la branche `V2`, dans PowerShell sous Windows 10/11 x64. Les commandes `cargo` sont identiques sous Linux et macOS.
 
@@ -49,7 +49,7 @@ cargo fmt --all -- --check
 **Prérequis** : MT-P0-01 validé.
 
 ```powershell
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets -- -D warnings
 ```
 
 **Résultat attendu** : compilation terminée, code de sortie `0`, aucun avertissement. Toute remarque Clippy est traitée comme une erreur (`-D warnings`).
@@ -59,12 +59,12 @@ cargo clippy --all-targets --all-features -- -D warnings
 **Prérequis** : MT-P0-01 validé.
 
 ```powershell
-cargo test --all-targets --all-features
+cargo test --all-targets
 ```
 
 **Résultat attendu** :
 
-- `3 passed; 0 failed` : 2 tests unitaires dans `src/lib.rs` (`version_is_not_empty`, `product_name_is_seamless`) et 1 test d'intégration dans `tests/smoke.rs` (`version_matches_crate_metadata`).
+- `74 passed; 0 failed` avec les features par défaut (67 tests unitaires, 4 tests de décodage, 2 tests sans allocation, 1 smoke) ; 41 avec `--no-default-features`.
 - Code de sortie `0`.
 - Aucun test ignoré.
 
@@ -86,7 +86,7 @@ cargo build --release
 cargo run
 ```
 
-**Résultat attendu** : la console affiche exactement `Seamless v0.1.0`, puis le programme se termine avec le code `0`. La version provient de `Cargo.toml` (`version = "0.1.0"`).
+**Résultat attendu** : la fenêtre egui « Seamless V2 » s'ouvre avec l'interface de la Phase 1 ; la fermer termine le programme avec le code 0.
 
 ## MT-P0-07 — Archive `legacy/v1.2.1/` présente et complète
 
@@ -196,6 +196,144 @@ gh run view $runId --log
 - Aucun job annulé, aucun job en échec, aucun job bloqué en attente.
 - Le commit poussé est exactement celui qui a été vérifié localement en MT-P0-02 à MT-P0-06.
 
+## Phase 1 — Cœur audio, UI et analyse
+
+### MT-P1-01 — Compilation, tests et absence d'allocation
+
+**Prérequis** : MT-P0-01 validé, dépendances système Linux installées si applicable.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo test --all-targets --no-default-features
+cargo build --release
+```
+
+**Résultat attendu** :
+
+- fmt et clippy sans avertissement.
+- Avec les features par défaut : 74 tests verts (67 unitaires, 4 décodage, 2 no_alloc, 1 smoke).
+- Sans features par défaut : 41 tests verts (40 unitaires + 1 smoke) ; `--features audio` couvre le moteur et le décodage (74 tests).
+- `tests/no_alloc.rs` confirme zéro allocation sur 1000 rendus de 512 samples.
+- Le binaire release se construit sans erreur.
+
+### MT-P1-02 — Démarrage de la sortie audio et lecture de formats
+
+**Prérequis** : un périphérique de sortie stéréo f32 est disponible.
+
+1. Lancer `cargo run`.
+2. Choisir le backend et le périphérique master, puis « Démarrer la sortie ».
+3. Charger successivement un WAV, un MP3, un FLAC, un AIFF, un OGG et un M4A.
+4. Lire chaque piste avec Play, puis Pause et Stop.
+
+**Résultat attendu** :
+
+- La sortie démarre et le statut affiche le backend, le taux et le périphérique.
+- Les six formats sont décodés ; un format non pris en charge affiche une erreur sans panic.
+- Play/Pause/Stop réagissent ; le compteur d'underruns reste à zéro en lecture normale.
+- Le cue au début recharge la piste depuis le début (placeholder Phase 1).
+
+### MT-P1-03 — Deux decks, crossfader, EQ et filtre
+
+**Prérequis** : MT-P1-02 validé, deux pistes chargées.
+
+1. Lire les decks A et B simultanément.
+2. Balayer le crossfader de A à B avec les courbes Smooth, Scratch et Dip.
+3. Couper successivement Low, Mid et High sur chaque deck ; vérifier le kill complet.
+4. Balayer le filtre bipolaire de -1 à +1 et la résonance de 0 à 1.
+5. Activer puis désactiver Thru.
+
+**Résultat attendu** :
+
+- Aucun clic brutal ni discontinuité audible aux extrémités du crossfader.
+- Les kills coupent réellement la bande concernée ; le retour à 0 dB restaure le signal.
+- Le filtre atténue les aigus (négatif) ou les graves (positif) sans saturation.
+- Thru ignore le crossfader et additionne les deux decks.
+
+### MT-P1-04 — Limiteur brickwall
+
+**Prérequis** : MT-P1-02 validé.
+
+```powershell
+cargo test limiter -- --nocapture
+```
+
+Puis, dans l'UI, pousser master au gain maximal (les volumes de deck ne sont pas exposés en Phase 1) avec un sweep sinusoïdal.
+
+**Résultat attendu** :
+
+- Les tests vérifient un ceiling de -0,3 dBFS, une latence de 72 frames à 48 kHz et l'absence de dépassement sur impulse et sinusoïde 4×.
+- Aucune sortie master ne dépasse -0,3 dBFS, même pendant l'attaque.
+- Aucun écrêtage numérique audible.
+
+### MT-P1-05 — BPM et tonalité sur corpus de 10 morceaux
+
+**Prérequis** : 10 morceaux annotés (BPM et tonalité de référence) disponibles localement.
+
+1. Charger chaque morceau et attendre la fin de l'analyse.
+2. Comparer le BPM affiché à la référence (tolérance ±0,5 BPM, half/double accepté).
+3. Comparer la tonalité et le Camelot à la référence.
+
+**Résultat attendu** :
+
+- BPM correct sur au moins 9,5/10 morceaux (≥ 95 %).
+- Tonalité correcte sur au moins 8/10 morceaux (≥ 80 %).
+- Aucune analyse ne bloque l'UI.
+
+**Statut** : non exécuté, corpus réel absent du dépôt. Les tests automatisés couvrent des signaux synthétiques 128/90 BPM et des accords C/A mineur.
+
+### MT-P1-06 — Latence et xruns sur 10 minutes
+
+**Prérequis** : matériel audio réel et pilote du backend.
+
+1. (Non exécutable en Phase 1) le buffer 64/128/256 n'est pas encore exposé.
+2. (Non exécutable en Phase 1) la lecture en boucle est un placeholder non audible.
+3. Relever la latence aller-retour et le compteur d'xruns.
+
+**Résultat attendu** :
+
+- Latence < 10 ms pour au moins une configuration supportée.
+- Zéro xrun sur 10 minutes avec le buffer retenu.
+- Aucun drop audio, aucune allocation dans le callback.
+
+**Statut** : non exécuté. Le choix de buffer n'est pas encore exposé dans l'UI ; la Phase 1 utilise le buffer du périphérique.
+
+### MT-P1-07 — Waveforms à 60 FPS
+
+**Prérequis** : MT-P1-02 validé.
+
+1. Charger deux pistes longues et lancer la lecture.
+2. Observer le compteur FPS pendant 5 minutes.
+
+**Résultat attendu** :
+
+- Moyenne ≥ 60 FPS, sans chute durable pendant les interactions.
+- Les waveforms restent colorisées low/mid/high et l'overview est cliquable.
+
+**Statut** : non exécuté ; le compteur FPS est affiché dans l'UI.
+
+### MT-P1-08 — ASIO et JACK
+
+**Prérequis** : SDK Steinberg pour ASIO, serveur JACK pour JACK, matériel compatible.
+
+```powershell
+$env:CPAL_ASIO_DIR = "C:\chemin\vers\asio-sdk"
+cargo build --features asio
+```
+
+```bash
+cargo build --features jack
+```
+
+**Résultat attendu** :
+
+- Compilation et démarrage avec le backend demandé.
+- Lecture master/cue sans xrun sur le matériel.
+- En l'absence de SDK/pilote, le backend est indisponible avec un message clair, sans panic.
+
+**Statut** : non exécuté ; ASIO/JACK ne sont pas compilés par la CI par défaut.
+
 ## Critère de sortie de la Phase 0
 
 La Phase 0 est validée lorsque :
@@ -207,13 +345,27 @@ La Phase 0 est validée lorsque :
 - [ ] MT-P0-10 confirme la CI verte sur les 3 OS, les sanitizers et Miri.
 - [ ] Le rapport de revue `code-reviewer` est présent dans `docs/reviews/`.
 
+## Critère de sortie de la Phase 1
+
+La Phase 1 est validée lorsque :
+
+- [x] MT-P1-01 passe localement (fmt, clippy, 74 tests, no-alloc, build release).
+- [x] MT-P1-04 passe automatiquement (limiteur).
+- [ ] MT-P1-02, MT-P1-03 et MT-P1-07 sont validés sur la machine de développement.
+- [ ] MT-P1-05 atteint BPM ≥ 95 % et tonalité ≥ 80 % sur un corpus réel.
+- [ ] MT-P1-06 mesure une latence < 10 ms et zéro xrun sur 10 minutes.
+- [ ] MT-P1-08 valide ASIO/JACK si le matériel est disponible.
+- [x] La coverage est ≥ 60 % sur `audio/` et `analysis/` : `audio/` agrégat ≈ 73,4 % (`backend` 60,57 %, `decode` 63,11 %, `engine` 93,12 %), `analysis/` > 95 % ; le job CI `Coverage` vérifie le seuil global testable.
+- [ ] La CI est verte sur le commit poussé (3 OS, sanitizers, Miri).
+- [ ] Le rapport de revue `code-reviewer` est présent dans `docs/reviews/`.
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
 
 | Phase | Scénarios à ajouter |
 | --- | --- |
-| Phase 1 — Cœur audio, UI, analyse | Latence et xruns par backend (ASIO/CoreAudio/ALSA/JACK), lecture des formats, crossfader et courbes, EQ/filtre, limiteur `-0.3 dBFS`, BPM/tonalité sur corpus, waveforms ≥ 60 FPS |
+| Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
 | Phase 2 — Précision et performance | Key Lock, pitch, scratch, sync tempo/phase, hot cues persistés, loops et beat jump, beatgrid avancée |
 | Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |

@@ -1,9 +1,19 @@
 //! Cœur applicatif de Seamless V2.
 //!
 //! Ce crate expose les briques partagées entre l'interface et le moteur audio.
-//! La Phase 0 ne contient que le socle de compilation et de tests.
+//! Les modules DSP et d'analyse sont indépendants des backends et de l'UI.
 
 #![deny(missing_docs)]
+
+pub mod analysis;
+pub mod deck;
+pub mod dsp;
+
+#[cfg(feature = "audio")]
+pub mod audio;
+
+#[cfg(feature = "ui")]
+pub mod ui;
 
 /// Version de l'application, issue de `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

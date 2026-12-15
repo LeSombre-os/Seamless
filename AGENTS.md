@@ -19,9 +19,10 @@ Logiciel de DJing professionnel en Rust, temps réel, local-first, Windows/macOS
 
 ## Qualité
 
-- `-D warnings` : `cargo clippy --all-targets --all-features -- -D warnings`.
+- `-D warnings` : `cargo clippy --all-targets -- -D warnings`.
 - Format : `cargo fmt --all -- --check`.
-- Tests : `cargo test --all-targets --all-features`.
+- Tests : `cargo test --all-targets`.
+- ASIO n'est pas compilé par défaut : `--all-features` exige le SDK Steinberg (`CPAL_ASIO_DIR`). La CI teste les features par défaut ; ASIO reste une validation manuelle.
 - Chaque fonction publique est documentée en Rustdoc.
 - Chaque module a ses tests unitaires avant intégration.
 - Documentation, commentaires et commits en français ; identifiants en anglais.
@@ -35,8 +36,8 @@ Logiciel de DJing professionnel en Rust, temps réel, local-first, Windows/macOS
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets --all-features
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
 cargo build --release
 ```
 

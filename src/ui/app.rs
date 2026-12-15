@@ -1,0 +1,607 @@
+//! Application egui de la Phase 1.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Instant;
+
+use eframe::egui;
+
+use crate::analysis::AnalysisResult;
+use crate::audio::backend::{self, AudioOutput, BackendKind};
+use crate::audio::decode::{analyze_file, spawn_decoder, DecoderHandle};
+use crate::audio::engine::{Engine, EngineHandle};
+use crate::dsp::{CrossfaderCurve, EqBand};
+use crate::ui::waveform;
+
+const DECODE_RING_SAMPLES: usize = 96_000;
+
+enum DeckAction {
+    Load(usize, PathBuf),
+    Play(usize),
+    Pause(usize),
+    Stop(usize),
+    Cue(usize),
+    Seek(usize, f64),
+}
+
+struct AnalysisMessage {
+    deck: usize,
+    generation: u64,
+    result: Result<AnalysisResult, String>,
+}
+
+struct DeckUi {
+    decoder: Option<DecoderHandle>,
+    path: Option<PathBuf>,
+    analysis: Option<AnalysisResult>,
+    analysis_generation: u64,
+    error: Option<String>,
+    pitch: f32,
+    eq_db: [f32; 3],
+    filter_knob: f32,
+    resonance: f32,
+}
+
+impl DeckUi {
+    fn new() -> Self {
+        Self {
+            decoder: None,
+            path: None,
+            analysis: None,
+            analysis_generation: 0,
+            error: None,
+            pitch: 0.0,
+            eq_db: [0.0; 3],
+            filter_knob: 0.0,
+            resonance: 0.0,
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut decoder) = self.decoder.take() {
+            decoder.stop();
+        }
+    }
+}
+
+/// Application principale.
+pub(crate) struct SeamlessApp {
+    engine: EngineHandle,
+    orphan_engine: Option<Engine>,
+    output: Option<AudioOutput>,
+    backend: BackendKind,
+    devices: Vec<String>,
+    master_device: Option<String>,
+    cue_device: Option<String>,
+    sample_rate: u32,
+    decks: [DeckUi; 2],
+    load_paths: [String; 2],
+    analysis_tx: Sender<AnalysisMessage>,
+    analysis_rx: Receiver<AnalysisMessage>,
+    analysis_generation: u64,
+    status: String,
+    frames: u32,
+    fps: f32,
+    fps_since: Instant,
+}
+
+impl SeamlessApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        let (orphan_engine, engine) = Engine::new(48_000.0);
+        drop(orphan_engine);
+        let (analysis_tx, analysis_rx) = mpsc::channel();
+        let mut app = Self {
+            engine,
+            orphan_engine: None,
+            output: None,
+            backend: BackendKind::Default,
+            devices: Vec::new(),
+            master_device: None,
+            cue_device: None,
+            sample_rate: 48_000,
+            decks: [DeckUi::new(), DeckUi::new()],
+            load_paths: [String::new(), String::new()],
+            analysis_tx,
+            analysis_rx,
+            analysis_generation: 0,
+            status: "Prêt".to_string(),
+            frames: 0,
+            fps: 0.0,
+            fps_since: Instant::now(),
+        };
+        app.refresh_devices();
+        app.start_audio();
+        app
+    }
+
+    fn refresh_devices(&mut self) {
+        self.devices = backend::list_output_devices(self.backend).unwrap_or_default();
+        self.devices.sort();
+    }
+
+    fn start_audio(&mut self) {
+        self.output = None;
+        self.orphan_engine = None;
+        self.analysis_generation = self.analysis_generation.wrapping_add(1);
+        for deck in &mut self.decks {
+            deck.stop();
+            deck.path = None;
+            deck.analysis = None;
+            deck.analysis_generation = self.analysis_generation;
+            deck.error = None;
+        }
+        match backend::start_output(
+            self.backend,
+            self.master_device.as_deref(),
+            self.cue_device.as_deref(),
+            |rate| Engine::new(rate as f32),
+        ) {
+            Ok((output, handle)) => {
+                self.sample_rate = output.sample_rate();
+                self.engine = handle;
+                self.status = format!(
+                    "Sortie {} · {} Hz · master {}",
+                    output.backend(),
+                    output.sample_rate(),
+                    output.master_device()
+                );
+                self.output = Some(output);
+            }
+            Err(error) => {
+                let (orphan, handle) = Engine::new(48_000.0);
+                self.orphan_engine = Some(orphan);
+                self.engine = handle;
+                self.sample_rate = 48_000;
+                self.status = format!("Sortie audio indisponible : {error}");
+                for deck in &mut self.decks {
+                    deck.error = Some("aucune sortie audio active".to_string());
+                }
+            }
+        }
+    }
+
+    fn load_deck(&mut self, index: usize, path: PathBuf) {
+        if self.output.is_none() {
+            self.decks[index].error = Some("démarrez d'abord la sortie audio".to_string());
+            self.status = "Aucune sortie audio active".to_string();
+            return;
+        }
+        let same_path = self.decks[index].path.as_deref() == Some(path.as_path());
+        let needs_analysis = !same_path || self.decks[index].analysis.is_none();
+        self.decks[index].stop();
+        if !same_path {
+            self.decks[index].analysis = None;
+        }
+        self.decks[index].error = None;
+        match spawn_decoder(&path, self.sample_rate, DECODE_RING_SAMPLES) {
+            Ok(mut decoder) => {
+                let Some(consumer) = decoder.take_consumer() else {
+                    self.decks[index].error = Some("décodeur sans consommateur".to_string());
+                    return;
+                };
+                if self.engine.attach_deck(index, consumer).is_err() {
+                    self.decks[index].error = Some("file de commandes audio saturée".to_string());
+                    decoder.stop();
+                    return;
+                }
+                self.decks[index].decoder = Some(decoder);
+                self.decks[index].path = Some(path.clone());
+                self.status = format!("Chargement de {}", path.display());
+                if needs_analysis {
+                    self.analysis_generation = self.analysis_generation.wrapping_add(1);
+                    self.decks[index].analysis_generation = self.analysis_generation;
+                    self.spawn_analysis(index, path, self.analysis_generation);
+                }
+            }
+            Err(error) => {
+                self.decks[index].error = Some(error.to_string());
+                self.status = format!("Impossible de charger {} : {error}", path.display());
+            }
+        }
+    }
+
+    fn spawn_analysis(&self, index: usize, path: PathBuf, generation: u64) {
+        let sender = self.analysis_tx.clone();
+        let _ = thread::Builder::new()
+            .name("seamless-analysis".to_string())
+            .spawn(move || {
+                let result = analyze_file(&path).map_err(|error| error.to_string());
+                let _ = sender.send(AnalysisMessage {
+                    deck: index,
+                    generation,
+                    result,
+                });
+            });
+    }
+
+    fn update_analysis(&mut self) {
+        while let Ok(message) = self.analysis_rx.try_recv() {
+            if let Some(deck) = self.decks.get_mut(message.deck) {
+                if deck.analysis_generation != message.generation {
+                    continue;
+                }
+                match message.result {
+                    Ok(result) => {
+                        deck.analysis = Some(result);
+                        deck.error = None;
+                    }
+                    Err(error) => deck.error = Some(error),
+                }
+            }
+        }
+    }
+
+    fn apply_actions(&mut self, actions: Vec<DeckAction>) {
+        for action in actions {
+            if self.output.is_none()
+                && matches!(
+                    action,
+                    DeckAction::Play(_)
+                        | DeckAction::Pause(_)
+                        | DeckAction::Stop(_)
+                        | DeckAction::Seek(_, _)
+                )
+            {
+                self.status = "Aucune sortie audio active".to_string();
+                continue;
+            }
+            match action {
+                DeckAction::Load(index, path) => self.load_deck(index, path),
+                DeckAction::Play(index) => match self.engine.play(index) {
+                    Ok(()) => self.status = format!("Deck {} : lecture", deck_name(index)),
+                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
+                },
+                DeckAction::Pause(index) => match self.engine.pause(index) {
+                    Ok(()) => self.status = format!("Deck {} : pause", deck_name(index)),
+                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
+                },
+                DeckAction::Stop(index) => match self.engine.stop(index) {
+                    Ok(()) => self.status = format!("Deck {} : arrêt", deck_name(index)),
+                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
+                },
+                DeckAction::Cue(index) => {
+                    if let Some(path) = self.decks[index].path.clone() {
+                        self.load_deck(index, path);
+                        self.status = format!("Deck {} : cue au début", deck_name(index));
+                    } else {
+                        self.status = format!("Deck {} : aucune piste chargée", deck_name(index));
+                    }
+                }
+                DeckAction::Seek(index, seconds) => match self.engine.seek(index, seconds) {
+                    Ok(()) => {
+                        self.status = format!(
+                            "Deck {} : seek {:.1} s (placeholder Phase 1)",
+                            deck_name(index),
+                            seconds
+                        );
+                    }
+                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
+                },
+            }
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui, start_requested: &mut bool) {
+        ui.horizontal(|ui| {
+            ui.heading(egui::RichText::new("SEAMLESS").strong());
+            ui.label("Phase 1");
+            ui.separator();
+
+            let mut backends = vec![BackendKind::Default];
+            backends.extend(backend::available_backends());
+            let previous = self.backend;
+            egui::ComboBox::from_id_salt("backend")
+                .selected_text(self.backend.as_str())
+                .show_ui(ui, |ui| {
+                    for kind in backends {
+                        ui.selectable_value(&mut self.backend, kind, kind.as_str());
+                    }
+                });
+            if previous != self.backend {
+                self.refresh_devices();
+            }
+
+            let devices = self.devices.clone();
+            egui::ComboBox::from_id_salt("master-device")
+                .selected_text(
+                    self.master_device
+                        .clone()
+                        .unwrap_or_else(|| "master défaut".to_string()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.master_device, None, "master défaut");
+                    for device in &devices {
+                        ui.selectable_value(&mut self.master_device, Some(device.clone()), device);
+                    }
+                });
+            egui::ComboBox::from_id_salt("cue-device")
+                .selected_text(
+                    self.cue_device
+                        .clone()
+                        .unwrap_or_else(|| "sans cue".to_string()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.cue_device, None, "sans cue");
+                    for device in &devices {
+                        ui.selectable_value(&mut self.cue_device, Some(device.clone()), device);
+                    }
+                });
+
+            if ui.button("Démarrer la sortie").clicked() {
+                *start_requested = true;
+            }
+            ui.separator();
+            ui.label(format!("{:.0} FPS", self.fps));
+            ui.label(format!("xruns {}", self.engine.xruns()));
+        });
+    }
+
+    fn deck_panel(
+        ui: &mut egui::Ui,
+        index: usize,
+        deck: &mut DeckUi,
+        load_path: &mut String,
+        engine: &EngineHandle,
+        actions: &mut Vec<DeckAction>,
+    ) {
+        ui.heading(format!("Deck {}", deck_name(index)));
+        ui.horizontal(|ui| {
+            ui.text_edit_singleline(load_path);
+            if ui.button("Charger").clicked() && !load_path.trim().is_empty() {
+                actions.push(DeckAction::Load(index, PathBuf::from(load_path.trim())));
+            }
+        });
+        if let Some(path) = &deck.path {
+            ui.label(egui::RichText::new(path.display().to_string()).small());
+        }
+
+        if let Some(analysis) = &deck.analysis {
+            // Phase 1 : la tête de lecture reste statique (position non suivie).
+            if let Some(position) = waveform::draw(ui, &analysis.waveform, 0.0) {
+                actions.push(DeckAction::Seek(
+                    index,
+                    position as f64 * analysis.duration_seconds,
+                ));
+            }
+            ui.horizontal(|ui| {
+                let bpm = analysis
+                    .bpm
+                    .map(|bpm| format!("{bpm:.2} BPM"))
+                    .unwrap_or_else(|| "BPM --".to_string());
+                let key = analysis
+                    .key
+                    .map(|key| format!("{} {}", key.name(), key.camelot()))
+                    .unwrap_or_else(|| "Tonalité --".to_string());
+                ui.label(bpm);
+                ui.label(key);
+                ui.label(format!("Énergie {}", analysis.energy));
+                ui.label(format!("{:.1} s", analysis.duration_seconds));
+            });
+        } else {
+            ui.label("Aucune analyse disponible");
+        }
+
+        ui.horizontal(|ui| {
+            if ui.button("Play").clicked() {
+                actions.push(DeckAction::Play(index));
+            }
+            if ui.button("Pause").clicked() {
+                actions.push(DeckAction::Pause(index));
+            }
+            if ui.button("Stop").clicked() {
+                actions.push(DeckAction::Stop(index));
+            }
+            if ui.button("Cue").clicked() {
+                actions.push(DeckAction::Cue(index));
+            }
+        });
+
+        ui.add(egui::Slider::new(&mut deck.pitch, -50.0..=50.0).text("Pitch % (placeholder)"));
+
+        let bands = [EqBand::Low, EqBand::Mid, EqBand::High];
+        for (band_index, band) in bands.into_iter().enumerate() {
+            if ui
+                .add(
+                    egui::Slider::new(&mut deck.eq_db[band_index], -60.0..=6.0)
+                        .text(band_name(band)),
+                )
+                .changed()
+            {
+                engine.set_eq_gain_db(index, band, deck.eq_db[band_index]);
+            }
+        }
+        if ui
+            .add(egui::Slider::new(&mut deck.filter_knob, -1.0..=1.0).text("Filtre bipolaire"))
+            .changed()
+        {
+            engine.set_filter_knob(index, deck.filter_knob);
+        }
+        if ui
+            .add(egui::Slider::new(&mut deck.resonance, 0.0..=1.0).text("Résonance"))
+            .changed()
+        {
+            engine.set_filter_resonance(index, deck.resonance);
+        }
+        if let Some(error) = &deck.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+    }
+
+    fn mixer_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let mut crossfader = self.engine.crossfader();
+            if ui
+                .add(egui::Slider::new(&mut crossfader, 0.0..=1.0).text("Crossfader"))
+                .changed()
+            {
+                self.engine.set_crossfader(crossfader);
+            }
+            let mut curve = self.engine.curve();
+            egui::ComboBox::from_id_salt("curve")
+                .selected_text(curve.as_str())
+                .show_ui(ui, |ui| {
+                    for option in [
+                        CrossfaderCurve::Smooth,
+                        CrossfaderCurve::Scratch,
+                        CrossfaderCurve::Dip,
+                    ] {
+                        ui.selectable_value(&mut curve, option, option.as_str());
+                    }
+                });
+            if curve != self.engine.curve() {
+                self.engine.set_curve(curve);
+            }
+            let mut thru = self.engine.thru();
+            if ui.checkbox(&mut thru, "Thru").changed() {
+                self.engine.set_thru(thru);
+            }
+            let mut master = self.engine.master_volume();
+            if ui
+                .add(egui::Slider::new(&mut master, 0.0..=1.0).text("Master"))
+                .changed()
+            {
+                self.engine.set_master_volume(master);
+            }
+        });
+        let meters = self.engine.meters();
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "Master peak {:.0}% · RMS {:.0}%",
+                meters.master_peak * 100.0,
+                meters.master_rms * 100.0
+            ));
+            ui.label(format!(
+                "Cue peak {:.0}% · RMS {:.0}%",
+                meters.cue_peak * 100.0,
+                meters.cue_rms * 100.0
+            ));
+            ui.label(format!("Limiteur {:.2}", meters.limiter_gain));
+            ui.label(format!(
+                "Deck underruns {} / {}",
+                self.engine.deck_underruns(0),
+                self.engine.deck_underruns(1)
+            ));
+            ui.label(format!(
+                "Cue overflow {} / underrun {}",
+                self.engine.cue_overflows(),
+                self.engine.cue_underruns()
+            ));
+            ui.label(format!("Erreurs device {}", self.engine.device_errors()));
+        });
+    }
+}
+
+impl eframe::App for SeamlessApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.ctx().request_repaint();
+        self.engine.drain_retired();
+        self.update_analysis();
+        let mut start_requested = false;
+        let mut actions = Vec::new();
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.top_bar(ui, &mut start_requested);
+            ui.separator();
+            ui.columns(2, |columns| {
+                {
+                    let deck = &mut self.decks[0];
+                    let load_path = &mut self.load_paths[0];
+                    Self::deck_panel(
+                        &mut columns[0],
+                        0,
+                        deck,
+                        load_path,
+                        &self.engine,
+                        &mut actions,
+                    );
+                }
+                {
+                    let deck = &mut self.decks[1];
+                    let load_path = &mut self.load_paths[1];
+                    Self::deck_panel(
+                        &mut columns[1],
+                        1,
+                        deck,
+                        load_path,
+                        &self.engine,
+                        &mut actions,
+                    );
+                }
+            });
+            ui.separator();
+            self.mixer_bar(ui);
+            ui.separator();
+            ui.label(&self.status);
+            ui.label(
+                egui::RichText::new(
+                    "Phase 1 : boucle, pitch et seek sont des placeholders. \
+                     Déposez un fichier audio dans la fenêtre ou saisissez un chemin.",
+                )
+                .small()
+                .weak(),
+            );
+        });
+
+        self.apply_actions(actions);
+        if start_requested {
+            self.start_audio();
+        }
+
+        self.frames += 1;
+        let elapsed = self.fps_since.elapsed().as_secs_f32();
+        if elapsed >= 1.0 {
+            self.fps = self.frames as f32 / elapsed;
+            self.frames = 0;
+            self.fps_since = Instant::now();
+        }
+
+        let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
+        for file in dropped {
+            let path = file.path().to_path_buf();
+            let index = if self.decks[0].path.is_none() { 0 } else { 1 };
+            self.load_deck(index, path);
+        }
+    }
+}
+
+impl Drop for SeamlessApp {
+    fn drop(&mut self) {
+        for deck in &mut self.decks {
+            deck.stop();
+        }
+    }
+}
+
+fn deck_name(index: usize) -> &'static str {
+    if index == 0 {
+        "A"
+    } else {
+        "B"
+    }
+}
+
+fn band_name(band: EqBand) -> &'static str {
+    match band {
+        EqBand::Low => "Low",
+        EqBand::Mid => "Mid",
+        EqBand::High => "High",
+    }
+}
+
+/// Lance l'application native.
+pub(super) fn run() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Seamless V2")
+            .with_inner_size([1_200.0, 800.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Seamless",
+        options,
+        Box::new(|cc| Ok(Box::new(SeamlessApp::new(cc)))),
+    )
+}

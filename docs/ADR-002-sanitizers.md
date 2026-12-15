@@ -10,9 +10,9 @@ La spécification impose des sanitizers (ASan, UBSan, TSan) en CI pour garantir 
 
 ## Décision
 
-1. **AddressSanitizer (ASan)** : job CI Linux avec nightly, `RUSTFLAGS=-Zsanitizer=address` et `cargo test -Zbuild-std --target x86_64-unknown-linux-gnu`.
-2. **ThreadSanitizer (TSan)** : même job, `-Zsanitizer=thread`, pour détecter les data races dès que des threads seront introduits.
-3. **Miri** : job CI Linux nightly, `cargo miri test`, pour détecter l'UB que les sanitizers ne couvrent pas.
+1. **AddressSanitizer (ASan)** : job CI Linux avec nightly, `RUSTFLAGS=-Zsanitizer=address` et `cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --no-default-features --features audio`, pour couvrir le moteur, le décodage et les callbacks sans l'UI.
+2. **ThreadSanitizer (TSan)** : même job, `-Zsanitizer=thread`, pour détecter les data races dans les threads de décodage, les ring buffers et le moteur.
+3. **Miri** : job CI Linux nightly, `cargo miri test --no-default-features`, pour détecter l'UB des modules purs (`dsp`, `deck`, `analysis`). cpal et eframe reposent sur des FFI non supportées par Miri ; cette limite est assumée et documentée.
 4. **UBSan** : `rustc` n'expose pas de sanitizer `undefined` équivalent à Clang. Les contrôles d'overflow (`-C overflow-checks=on` en debug, `debug-assertions`) et Miri couvrent les cas critiques. Cette limite est documentée ici et dans le rapport de CI.
 5. Les jobs sanitizers/Miri sont séparés de la matrice 3 OS : ils s'exécutent sur Linux, où le support nightly est le plus fiable. Les 3 OS restent couverts par build/tests/clippy ; le format est vérifié sur Ubuntu.
 

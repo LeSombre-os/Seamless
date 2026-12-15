@@ -1,3 +1,8 @@
+//! Point d'entrée de l'application Seamless V2.
+
 fn main() {
-    println!("{} v{}", seamless::product_name(), seamless::VERSION);
+    if let Err(error) = seamless::ui::run() {
+        eprintln!("Seamless n'a pas pu démarrer : {error}");
+        std::process::exit(1);
+    }
 }
