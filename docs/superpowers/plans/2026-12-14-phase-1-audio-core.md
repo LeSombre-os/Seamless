@@ -278,7 +278,6 @@ README, AGENTS, ARCHITECTURE, roadmap et scénarios manuels Phase 1, avec les li
 
 Lancer le `code-reviewer`, écrire `docs/reviews/2026-12-15-phase-1.md`, corriger les findings, relancer les vérifications. Revue de suivi dans `docs/reviews/2026-12-15-phase-1-followup.md` : verdict approuvé pour push.
 
-- [ ] **Step 5: Vérifier et pousser**
+- [x] **Step 5: Vérifier et pousser**
 
-Run: `cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets && cargo build --release`
-Expected: tout vert. Puis `git add -A`, commit conventionnel et `git push origin V2` ; vérifier la CI 3 OS.
+Run: `cargo fmt --all -- --check`, clippy, tests (défaut / sans features / audio), build release : verts. Commits poussés sur `V2` : `c0fd12a` (phase 1), `a411415` (Miri ciblé), `b8b9467` (YAML Miri). CI finale **8/8 verte** sur `b8b9467` (run `49640231246`).

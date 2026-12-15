@@ -26,7 +26,7 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 
 ## Phase 1 — Cœur audio + UI minimale + analyse BPM/Key
 
-**Statut : implémentée localement — validation matérielle et CI en attente**
+**Statut : implémentée, poussée et CI verte ; validation matérielle en attente**
 
 - [x] Backends `cpal` : WASAPI, CoreAudio, ALSA ; ASIO et JACK optionnels. ASIO requiert le SDK Steinberg et reste à valider sur matériel.
 - [x] Deux streams Master + Cue, callback lock-free, ring buffers `rtrb`; la taille de buffer est celle du périphérique, le choix 64/128/256 reste à exposer.
@@ -40,7 +40,7 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 - [ ] Corpus réel de 10 morceaux : BPM ≥ 95 %, tonalité ≥ 80 %.
 - [ ] Waveforms à 60 FPS sur 5 minutes.
 - [x] Coverage ≥ 60 % sur `audio/` et `analysis/` : mesure locale `audio/backend` 60,57 %, `audio/decode` 63,11 %, `audio/engine` 93,12 % (agrégat `audio/` ≈ 73,4 %), `analysis/` > 95 %. Job CI `Coverage` ajouté (seuil global testable 60 %).
-- [ ] CI verte sur le commit poussé (3 OS).
+- [x] CI verte sur le commit poussé (3 OS) : run `49640231246`, 8/8 jobs verts sur `b8b9467` (Format, 3 OS, Coverage, ASan, TSan, Miri ciblé).
 
 **Critères d'acceptation** : limiteur ≤ -0,3 dBFS (test automatisé), zéro allocation callback (test automatisé), CI verte, puis validation matérielle des points ci-dessus.
 

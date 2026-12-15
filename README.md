@@ -7,7 +7,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 ## État
 
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
-- **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall, décodage Symphonia, analyse BPM/tonalité/forme d'onde et interface egui. Les sorties matérielles et les objectifs de latence restent à valider manuellement.
+- **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall (master + cue), décodage Symphonia, analyse BPM/tonalité/forme d'onde en streaming et interface egui. CI 8/8 verte sur le dernier commit ; les sorties matérielles et les objectifs de latence restent à valider manuellement.
 - Les phases 2 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
 
 ## Fonctionnalités Phase 1

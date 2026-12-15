@@ -356,8 +356,8 @@ La Phase 1 est validée lorsque :
 - [ ] MT-P1-06 mesure une latence < 10 ms et zéro xrun sur 10 minutes.
 - [ ] MT-P1-08 valide ASIO/JACK si le matériel est disponible.
 - [x] La coverage est ≥ 60 % sur `audio/` et `analysis/` : `audio/` agrégat ≈ 73,4 % (`backend` 60,57 %, `decode` 63,11 %, `engine` 93,12 %), `analysis/` > 95 % ; le job CI `Coverage` vérifie le seuil global testable.
-- [ ] La CI est verte sur le commit poussé (3 OS, sanitizers, Miri).
-- [ ] Le rapport de revue `code-reviewer` est présent dans `docs/reviews/`.
+- [x] La CI est verte sur le commit poussé (3 OS, sanitizers, Miri) : run `49640231246`, 8/8 jobs verts sur `b8b9467`.
+- [x] Les rapports de revue `code-reviewer` sont présents dans `docs/reviews/` (initiale + suivi approuvé).
 
 ## À compléter aux phases suivantes
 
