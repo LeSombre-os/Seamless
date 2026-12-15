@@ -127,5 +127,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Miri est trop lent pour les FFT et les longues boucles DSP ; on cible
       # les ring buffers et les filtres, qui concentrent le code critique.
-      - run: cargo miri test --locked --no-default-features --lib deck::
-      - run: cargo miri test --locked --no-default-features --lib dsp::biquad::
+      - run: "cargo miri test --locked --no-default-features --lib deck::"
+      - run: "cargo miri test --locked --no-default-features --lib dsp::biquad::"
