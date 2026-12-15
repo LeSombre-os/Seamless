@@ -28,6 +28,8 @@ Ordre strictement bloquant. Chaque phase se termine par : tests verts → CI ver
 
 **Statut : implémentée, poussée et CI verte ; validation matérielle en attente**
 
+Les scénarios matériels restant à exécuter sont consignés dans [`manual-tests.md`](manual-tests.md#reportés--validations-matérielles-de-la-phase-1) ; la Phase 2 démarre sur décision utilisateur du 2026-12-15 sans attendre ces validations.
+
 - [x] Backends `cpal` : WASAPI, CoreAudio, ALSA ; ASIO et JACK optionnels. ASIO requiert le SDK Steinberg et reste à valider sur matériel.
 - [x] Deux streams Master + Cue, callback lock-free, ring buffers `rtrb`; la taille de buffer est celle du périphérique, le choix 64/128/256 reste à exposer.
 - [x] Deck : Play/Pause/Stop, décodage MP3/WAV/FLAC/AIFF/OGG/AAC/M4A, cue au début. Seek, boucle et pitch sont des placeholders.

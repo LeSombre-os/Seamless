@@ -359,6 +359,19 @@ La Phase 1 est validée lorsque :
 - [x] La CI est verte sur le commit poussé (3 OS, sanitizers, Miri) : run `49640231246`, 8/8 jobs verts sur `b8b9467`.
 - [x] Les rapports de revue `code-reviewer` sont présents dans `docs/reviews/` (initiale + suivi approuvé).
 
+## Reportés — validations matérielles de la Phase 1
+
+**Décision utilisateur du 2026-12-15** : la Phase 2 démarre sans attendre ces validations, car elles exigent le matériel, le casque et le corpus réel de l'utilisateur. La Phase 1 reste **non validée matériellement** ; ces scénarios doivent être exécutés avant toute release ou déclaration de Phase 1 terminée. Les procédures détaillées restent dans les sections `MT-P1-*` ci-dessus.
+
+- [ ] **MT-P1-02 — Sortie audio et formats.** Prérequis : périphérique stéréo f32. Actions : démarrer la sortie, charger WAV, MP3, FLAC, AIFF, OGG et M4A, puis Play/Pause/Stop sur chaque piste. Attendu : backend, taux et périphérique affichés ; six formats décodés ; format invalide rejeté sans panic ; commandes réactives ; underruns à zéro ; Cue recharge le début.
+- [ ] **MT-P1-03 — Deux decks, crossfader, EQ, filtre.** Prérequis : MT-P1-02 validé, deux pistes chargées. Actions : jouer A+B, balayer le crossfader avec Smooth/Scratch/Dip, couper Low/Mid/High, balayer le filtre -1→+1 et la résonance, activer Thru. Attendu : aucun clic aux extrémités ; kills complets et retour à 0 dB ; filtre sans saturation ; Thru additionne les decks sans crossfader.
+- [ ] **MT-P1-05 — BPM et tonalité sur corpus réel.** Prérequis : 10 morceaux annotés (BPM + tonalité). Actions : analyser chaque morceau, comparer BPM (±0,5 BPM, half/double accepté), tonalité et Camelot. Attendu : BPM ≥ 9,5/10 (95 %), tonalité ≥ 8/10 (80 %), UI non bloquée. Les tests synthétiques 90/128 BPM et C/A mineur ne remplacent pas ce corpus.
+- [ ] **MT-P1-06 — Latence et xruns sur 10 minutes.** Actions : lire deux pistes en boucle pendant 10 min, relever la latence aller-retour et le compteur d'xruns. Attendu : latence < 10 ms sur au moins une configuration supportée, zéro xrun sur 10 min. Le choix de buffer 64/128/256 n'est pas encore exposé en Phase 1.
+- [ ] **MT-P1-07 — Waveforms à 60 FPS.** Prérequis : MT-P1-02 validé. Actions : charger deux pistes, jouer et observer le compteur FPS pendant 5 min. Attendu : moyenne ≥ 60 FPS, sans chute durable pendant les interactions.
+- [ ] **MT-P1-08 — ASIO et JACK.** Prérequis : SDK Steinberg, serveur JACK et matériel compatible. Actions : compiler `--features asio`, lancer master/cue sur le matériel, répéter avec JACK si disponible. Attendu : lecture master/cue sans xrun. ASIO/JACK ne sont pas compilés par la CI par défaut.
+
+**Déjà validés** : MT-P1-01 (fmt, clippy, 74 tests, no-alloc, build release), MT-P1-04 (limiteur automatique), couverture ≥ 60 % (`audio/` ≈ 73,4 %, `analysis/` > 95 %), CI verte 8/8 (run `49640231246` sur `b8b9467`) et rapports de revue dans `docs/reviews/`.
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
