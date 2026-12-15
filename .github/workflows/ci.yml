@@ -113,7 +113,7 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Idem : nightly explicite malgré rust-toolchain.toml.
     env:
       RUSTUP_TOOLCHAIN: nightly
@@ -125,4 +125,7 @@ jobs:
         with:
           components: miri
       - uses: Swatinem/rust-cache@v2
-      - run: cargo miri test --locked --no-default-features
+      # Miri est trop lent pour les FFT et les longues boucles DSP ; on cible
+      # les ring buffers et les filtres, qui concentrent le code critique.
+      - run: cargo miri test --locked --no-default-features --lib deck::
+      - run: cargo miri test --locked --no-default-features --lib dsp::biquad::

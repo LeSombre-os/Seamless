@@ -260,7 +260,7 @@ Expected: fenêtre affichée, aucun panic au démarrage.
 **Files:**
 - Modify: `.github/workflows/ci.yml`
 - Modify: `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/roadmap.md`, `docs/manual-tests.md`
-- Create: `docs/superpowers/plans/2026-12-14-phase-1-audio-core.md`, `docs/reviews/2026-12-15-phase-1.md`
+- Create: `docs/superpowers/plans/2026-12-14-phase-1-audio-core.md`, `docs/reviews/2026-12-15-phase-1.md`, `docs/reviews/2026-12-15-phase-1-followup.md`
 
 - [x] **Step 1: Adapter la CI**
 
@@ -274,9 +274,9 @@ ADR-003 cpal, ADR-004 symphonia, ADR-005 eframe, ADR-006 rtrb, ADR-007 rustfft, 
 
 README, AGENTS, ARCHITECTURE, roadmap et scénarios manuels Phase 1, avec les limites honnêtes (hardware, latence, corpus, 60 FPS, ASIO).
 
-- [ ] **Step 4: Revue avant push**
+- [x] **Step 4: Revue avant push**
 
-Lancer le `code-reviewer`, écrire `docs/reviews/2026-12-15-phase-1.md`, corriger les findings, relancer les vérifications.
+Lancer le `code-reviewer`, écrire `docs/reviews/2026-12-15-phase-1.md`, corriger les findings, relancer les vérifications. Revue de suivi dans `docs/reviews/2026-12-15-phase-1-followup.md` : verdict approuvé pour push.
 
 - [ ] **Step 5: Vérifier et pousser**
 
