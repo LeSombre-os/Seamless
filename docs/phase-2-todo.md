@@ -1,6 +1,6 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-16, après les commits `9767ecf` à `084274d` (voir CI du dépôt pour
+> État au 2026-12-16, après les commits `9767ecf` à `b167512` (voir CI du dépôt pour le dernier commit).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
 > être coché sans preuve.
@@ -38,8 +38,8 @@
   et de l'historique) ; clic waveform et tête de lecture suivant la position. Validé par
   tests unitaires et test d'intégration WAV 440/880, à vérifier matériellement (MT-P2-02).
 - [x] **Analyse / beatgrid** : premier temps automatique (`first_beat_seconds`), `BeatGrid` éditable (décalage, BPM, ancres multiples, suppression) et tap tempo (`bpm_from_taps`) ; phase de sync UI calculée via `BeatGrid::phase_at`. Validé par tests unitaires, alignement sur corpus réel non vérifié.
-- [ ] **Pads** : 8 hot cues, loops auto 1/32→32, loop manuel In/Out, Loop Roll, Beat Jump
-  ±1/2/4/8/16, Slip (Flux), Slicer 8 tranches — non implémentés.
+- [x] **Hot cues et Beat Jump** : `HotCueBank` (8 pads colorés par deck, nommables, effaçables) et `beat_jump_target` (±1/2/4/8/16 temps, borné à la durée) ; UI pads par deck, seek via `PlaybackControl`. Validé par tests unitaires, à vérifier matériellement (MT-P2-06) ; persistance des hot cues en DB à faire en Phase 3 (non persisté actuellement).
+- [ ] **Performance pads restants** : loops auto 1/32→32, loop manuel In/Out, Loop Roll, Slip (Flux), Slicer 8 tranches - non implémentés.
 - [ ] **`EngineCommand::SetTrackInfo/SetSync`** et master côté moteur — non implémentés
   (sync géré dans l'UI pour l'instant).
 - [ ] **Allocation dans le callback** : étendre le test `no_alloc` au chemin avec deck

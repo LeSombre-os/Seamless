@@ -1,11 +1,13 @@
 //! Platine de lecture temps réel alimentée par un ring buffer lock-free.
 
 pub mod control;
+pub mod pads;
 pub mod sync;
 
 use rtrb::Consumer;
 
 pub use control::PlaybackControl;
+pub use pads::{beat_jump_target, HotCue, HotCueBank, HOT_CUE_SLOTS};
 pub use sync::{phase_error, sync_deck_pair, SyncController};
 
 /// État de lecture d'une platine.

@@ -374,7 +374,7 @@ La Phase 1 est validée lorsque :
 
 ## Phase 2 — scénarios manuels (non validés)
 
-**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch, le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo) et le sync tempo + phase approché sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Pads, loops, Beat Jump, Slip et Slicer restent à implémenter.
+**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch, le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo), le sync tempo + phase approché, les hot cues (en mémoire) et le Beat Jump sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Les hot cues ne sont pas encore persistés en base ; loops, Loop Roll, Slip et Slicer restent à implémenter.
 
 ### MT-P2-01 — Key Lock et pitch
 
@@ -429,9 +429,19 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : grille alignée sur le morceau, édition sans saut de phase, tap tempo à ±1 BPM, sync phase stable visuellement. **Statut : non exécuté matériellement ; tests unitaires beatgrid/premier temps verts (phase, ancres, décalage, tap tempo).**
 
-### MT-P2-06 — Pads, loops, Beat Jump, Slip et Slicer (à venir)
+### MT-P2-06 - Hot cues et Beat Jump
 
-**Statut : non implémenté.** 8 hot cues persistés, loops auto 1/32→32, loop manuel In/Out, Loop Roll, Beat Jump ±1/2/4/8/16, Slip (Flux) et Slicer 8 tranches restent à réaliser en Phase 2.
+**Prérequis** : piste chargée et analysée (BPM et durée disponibles).
+
+1. Pendant la lecture, cliquer sur un pad vide pour poser un hot cue ; cliquer à nouveau dessus pour revenir à sa position. Vérifier que le seek vise la position enregistrée.
+2. Renommer le cue dans le sélecteur « Nom du cue », puis faire un clic droit sur le pad pour l'effacer.
+3. Choisir un pas de Beat Jump (1/2/4/8/16 temps) et cliquer sur « − » ou « + » ; vérifier que la position saute du nombre de temps choisi et reste bornée au début et à la fin de la piste.
+
+**Résultat attendu** : 8 hot cues colorés par deck, nommables et effaçables ; seek de hot cue et Beat Jump fiables via le handshake décodeur/worker (le ring de sortie peut rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté matériellement ; tests unitaires `HotCueBank` et `beat_jump_target` verts. Les hot cues ne sont pas persistés entre deux redémarrages (Phase 3 SQLite).**
+
+### MT-P2-07 - Loops, Loop Roll, Slip et Slicer (à venir)
+
+**Statut : non implémenté.** Loops auto 1/32→32, loop manuel In/Out, Loop Roll, Slip (Flux) et Slicer 8 tranches restent à réaliser en Phase 2.
 
 ## À compléter aux phases suivantes
 
@@ -440,7 +450,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase | Scénarios à ajouter |
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
-| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-05 ci-dessus ; pads, loops, beat jump, slip et slicer à documenter en MT-P2-06 |
+| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-06 ci-dessus ; loops, loop roll, slip et slicer à documenter en MT-P2-07 |
 | Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |

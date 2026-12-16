@@ -13,7 +13,10 @@ use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
 use crate::audio::engine::{Engine, EngineHandle};
 use crate::audio::stretch::{self, StretchWorker};
-use crate::deck::{phase_error, sync_deck_pair, PlaybackControl, SyncController};
+use crate::deck::{
+    beat_jump_target, phase_error, sync_deck_pair, HotCueBank, PlaybackControl, SyncController,
+    HOT_CUE_SLOTS,
+};
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::ui::waveform;
 
@@ -49,6 +52,9 @@ struct DeckUi {
     sync: bool,
     brake_ms: u32,
     start_ms: u32,
+    cues: HotCueBank,
+    cue_edit_slot: usize,
+    beat_jump_beats: i32,
     eq_db: [f32; 3],
     filter_knob: f32,
     resonance: f32,
@@ -71,6 +77,9 @@ impl DeckUi {
             sync: false,
             brake_ms: 250,
             start_ms: 50,
+            cues: HotCueBank::new(),
+            cue_edit_slot: 0,
+            beat_jump_beats: 4,
             eq_db: [0.0; 3],
             filter_knob: 0.0,
             resonance: 0.0,
@@ -184,6 +193,8 @@ impl SeamlessApp {
             deck.pitch = 0.0;
             deck.key_lock = true;
             deck.sync = false;
+            deck.cues = HotCueBank::new();
+            deck.cue_edit_slot = 0;
             deck.error = None;
         }
         for controller in &mut self.sync_controllers {
@@ -234,6 +245,8 @@ impl SeamlessApp {
             self.decks[index].analysis = None;
             self.decks[index].beatgrid = None;
             self.decks[index].tap_times.clear();
+            self.decks[index].cues = HotCueBank::new();
+            self.decks[index].cue_edit_slot = 0;
         }
         self.decks[index].error = None;
         self.decks[index].control.set_braking(false);
@@ -598,6 +611,116 @@ impl SeamlessApp {
                 actions.push(DeckAction::Cue(index));
             }
         });
+
+        let current_seconds = deck.control.position_frames() as f64 / sample_rate.max(1) as f64;
+        ui.horizontal(|ui| {
+            ui.label("Hot cues");
+            let cue_colors = [
+                egui::Color32::from_rgb(92, 52, 120),
+                egui::Color32::from_rgb(35, 95, 130),
+                egui::Color32::from_rgb(35, 110, 82),
+                egui::Color32::from_rgb(120, 100, 40),
+                egui::Color32::from_rgb(125, 60, 50),
+                egui::Color32::from_rgb(95, 70, 120),
+                egui::Color32::from_rgb(55, 105, 115),
+                egui::Color32::from_rgb(100, 85, 65),
+            ];
+            for (slot, color) in cue_colors.into_iter().enumerate() {
+                let cue = deck.cues.get(slot).cloned();
+                let text = match &cue {
+                    Some(cue) => format!("{}\n{:.1} s", cue.name, cue.seconds),
+                    None => format!("{}", slot + 1),
+                };
+                let fill = if cue.is_some() {
+                    color
+                } else {
+                    ui.visuals().widgets.inactive.bg_fill
+                };
+                let response = ui.add(
+                    egui::Button::new(text)
+                        .fill(fill)
+                        .min_size(egui::vec2(54.0, 34.0)),
+                );
+                if response.clicked() {
+                    match cue {
+                        Some(cue) => actions.push(DeckAction::Seek(index, cue.seconds)),
+                        None => {
+                            deck.cues.set(slot, current_seconds);
+                        }
+                    }
+                }
+                if response.secondary_clicked() {
+                    deck.cues.clear(slot);
+                }
+                response.on_hover_text("Clic : poser / aller au cue — clic droit : effacer");
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Nom du cue");
+            egui::ComboBox::from_id_salt(("cue-edit", index))
+                .selected_text(format!("{}", deck.cue_edit_slot + 1))
+                .show_ui(ui, |ui| {
+                    for slot in 0..HOT_CUE_SLOTS {
+                        ui.selectable_value(&mut deck.cue_edit_slot, slot, format!("{}", slot + 1));
+                    }
+                });
+            let existing_name = deck
+                .cues
+                .get(deck.cue_edit_slot)
+                .map(|cue| cue.name.clone());
+            if let Some(mut name) = existing_name {
+                if ui.text_edit_singleline(&mut name).changed() {
+                    deck.cues.rename(deck.cue_edit_slot, name);
+                }
+            } else {
+                ui.label("(vide)");
+            }
+        });
+
+        if let Some(analysis) = &deck.analysis {
+            let duration = analysis.duration_seconds;
+            let bpm = deck.effective_bpm();
+            if duration > 0.0 {
+                ui.horizontal(|ui| {
+                    ui.label("Beat Jump");
+                    egui::ComboBox::from_id_salt(("beat-jump", index))
+                        .selected_text(format!("{} temps", deck.beat_jump_beats))
+                        .show_ui(ui, |ui| {
+                            for beats in [1, 2, 4, 8, 16] {
+                                ui.selectable_value(
+                                    &mut deck.beat_jump_beats,
+                                    beats,
+                                    format!("{beats}"),
+                                );
+                            }
+                        });
+                    if let Some(bpm) = bpm {
+                        if ui.button("−").clicked() {
+                            if let Some(target) = beat_jump_target(
+                                current_seconds,
+                                bpm,
+                                -deck.beat_jump_beats,
+                                duration,
+                            ) {
+                                actions.push(DeckAction::Seek(index, target));
+                            }
+                        }
+                        if ui.button("+").clicked() {
+                            if let Some(target) = beat_jump_target(
+                                current_seconds,
+                                bpm,
+                                deck.beat_jump_beats,
+                                duration,
+                            ) {
+                                actions.push(DeckAction::Seek(index, target));
+                            }
+                        }
+                    } else {
+                        ui.label("(BPM manquant)");
+                    }
+                });
+            }
+        }
 
         if ui
             .add(egui::Slider::new(&mut deck.pitch, -12.0..=12.0).text("Pitch (demi-tons)"))

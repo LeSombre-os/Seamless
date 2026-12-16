@@ -48,12 +48,13 @@ Les scénarios matériels restant à exécuter sont consignés dans [`manual-tes
 
 ## Phase 2 — Précision, time-stretch et performance
 
-**Statut : en cours — time-stretch/Key Lock, brake/start, beatgrid éditable et sync partielle, non validés matériellement**
+**Statut : en cours - time-stretch/Key Lock, brake/start, beatgrid éditable, hot cues/Beat Jump et sync partielle, non validés matériellement**
 
 - [x] Time-stretch/Key Lock via Signalsmith Stretch (MIT, remplace RubberBand GPL ; voir `docs/ADR-009-signalsmith-stretch.md`), pitch ±12 demi-tons, scratch cubique partiel (historique 3 s, offset positif borné, seek de reprise fiabilisé par handshake générationnel décodeur/worker).
 - [x] Brake/start configurable : durées 50–2000 ms, rampe de vitesse dans le worker (ring de sortie réduit à 8 192 échantillons), sliders UI et bouton Stop avec freinage — validé par tests unitaires, pas encore à l'écoute matérielle.
 - [x] Sync tempo + phase entre deux decks (correcteur PI côté UI, sélection du master auto/A/B côté UI, master piloté par le pitch) — dérive < 1 ms sur 60 s non mesurée, phase basée sur la position source du worker.
-- [ ] Performance pads : 8 hot cues persistés, loops 1/32→32, loop roll, beat jump, slip, slicer 8 tranches.
+- [x] Hot cues (8 pads colorés par deck, nommables, effaçables) et Beat Jump ±1/2/4/8/16 temps via seek `PlaybackControl` - validés par tests unitaires et UI compilée, non validés matériellement ; persistance des hot cues à reporter en Phase 3 SQLite.
+- [ ] Performance pads restants : loops auto 1/32→32, loop manuel In/Out, Loop Roll, Slip (Flux), Slicer 8 tranches.
 - [x] Beatgrid avancée : premier temps automatique (`first_beat_seconds`) + éditeur par deck (décalage du premier temps, BPM/espacement, ancres multiples au temps courant, suppression, tap tempo), phase de sync calculée via `BeatGrid::phase_at` — validé par tests unitaires uniquement ; corpus réel et écoute à faire.
 - Critères : dérive tonale < 5 cents sur ±20 % (test FFT 440 Hz à rate 1,1 vert, pas de mesure matérielle), brake/start fluide sans clic (rampe testée unitairement, écoute à faire), scratch sans clic (test de continuité vert, analyse spectrale matérielle à faire), sync < 1 ms sur 60 s (simulation PI seule), beatgrid éditable alignée sur un corpus réel (tests unitaires verts), hot cues persistés, loop roll + slip validés, CI verte.
 
