@@ -2,7 +2,11 @@
 
 //! Vérifie le décodage WAV, le rééchantillonnage et l'analyse en streaming.
 
-use seamless::audio::decode::{analyze_file, decode_file};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use seamless::audio::decode::{analyze_file, decode_file, spawn_decoder_controlled};
+use seamless::deck::PlaybackControl;
 
 fn write_wav(
     path: &std::path::Path,
@@ -80,6 +84,92 @@ fn rejects_a_non_audio_file() {
     let path = std::env::temp_dir().join(format!("seamless-invalid-{}.wav", std::process::id()));
     std::fs::write(&path, b"pas de l'audio").expect("écriture");
     assert!(decode_file(&path, None).is_err());
+    let _ = std::fs::remove_file(path);
+}
+
+fn write_two_tone(path: &std::path::Path, sample_rate: u32) {
+    let specification = hound::WavSpec {
+        channels: 2,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, specification).expect("création WAV");
+    for frame in 0..sample_rate as usize * 2 {
+        let frequency = if frame < sample_rate as usize {
+            440.0
+        } else {
+            880.0
+        };
+        let sample = ((frame as f32 * frequency * std::f32::consts::TAU / sample_rate as f32).sin()
+            * i16::MAX as f32
+            * 0.5) as i16;
+        writer.write_sample(sample).expect("gauche");
+        writer.write_sample(sample).expect("droite");
+    }
+    writer.finalize().expect("finalisation WAV");
+}
+
+fn dominant_frequency(samples: &[f32], sample_rate: u32) -> f32 {
+    let fft_size = 32_768;
+    let mut planner = rustfft::FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(fft_size);
+    let mut buffer: Vec<rustfft::num_complex::Complex32> = samples
+        .iter()
+        .take(fft_size)
+        .enumerate()
+        .map(|(index, sample)| {
+            let window =
+                0.5 - 0.5 * (2.0 * std::f32::consts::PI * index as f32 / fft_size as f32).cos();
+            rustfft::num_complex::Complex32::new(sample * window, 0.0)
+        })
+        .collect();
+    buffer.resize(fft_size, rustfft::num_complex::Complex32::new(0.0, 0.0));
+    fft.process(&mut buffer);
+    let peak = (1..fft_size / 2)
+        .max_by(|left, right| {
+            buffer[*left]
+                .norm()
+                .partial_cmp(&buffer[*right].norm())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(1);
+    peak as f32 * sample_rate as f32 / fft_size as f32
+}
+
+#[test]
+fn seek_repositions_the_decoder() {
+    let path = std::env::temp_dir().join(format!("seamless-seek-{}.wav", std::process::id()));
+    write_two_tone(&path, 48_000);
+    let control = Arc::new(PlaybackControl::new());
+    let mut decoder =
+        spawn_decoder_controlled(&path, 48_000, 9_600, Some(Arc::clone(&control))).expect("spawn");
+    let mut consumer = decoder.take_consumer().expect("consumer");
+    std::thread::sleep(Duration::from_millis(50));
+    control.request_seek(48_000);
+    let mut samples = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while samples.len() < 48_000 * 2 && Instant::now() < deadline {
+        while let Ok(sample) = consumer.pop() {
+            samples.push(sample);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    decoder.stop();
+    let mono: Vec<f32> = samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|frame| frame[0])
+        .skip(14_400)
+        .collect();
+    assert!(mono.len() > 16_384, "pas assez d'échantillons après seek");
+    let frequency = dominant_frequency(&mono, 48_000);
+    assert!(
+        (frequency - 880.0).abs() < 3.0,
+        "fréquence = {frequency} Hz"
+    );
+    assert!(control.position_frames() >= 48_000);
     let _ = std::fs::remove_file(path);
 }
 

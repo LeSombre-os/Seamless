@@ -13,12 +13,14 @@ use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Time;
 use symphonia::default::{get_codecs, get_probe};
 
 use crate::analysis::{AnalysisResult, StreamingAnalyzer};
+use crate::deck::PlaybackControl;
 
 /// Erreur de décodage ou d'ouverture d'un fichier audio.
 #[derive(Debug)]
@@ -255,6 +257,20 @@ pub fn spawn_decoder(
     target_rate: u32,
     capacity: usize,
 ) -> Result<DecoderHandle, DecodeError> {
+    spawn_decoder_controlled(path, target_rate, capacity, None)
+}
+
+/// Lance le décodage et applique les demandes de seek du contrôle de lecture.
+///
+/// Les échantillons déjà présents dans le ring avant le seek restent audibles :
+/// le producteur ne peut pas vider le ring. La position publiée est celle du
+/// seek demandé.
+pub fn spawn_decoder_controlled(
+    path: &Path,
+    target_rate: u32,
+    capacity: usize,
+    control: Option<Arc<PlaybackControl>>,
+) -> Result<DecoderHandle, DecodeError> {
     let file = File::open(path)?;
     let source = MediaSourceStream::new(Box::new(file), Default::default());
     let mut format = get_probe().probe(
@@ -289,6 +305,7 @@ pub fn spawn_decoder(
                 target_rate,
                 &mut producer,
                 &thread_stop,
+                control.as_deref(),
             );
         })
         .map_err(DecodeError::Io)?;
@@ -307,6 +324,7 @@ fn decode_loop(
     target_rate: u32,
     producer: &mut Producer<f32>,
     stop: &AtomicBool,
+    control: Option<&PlaybackControl>,
 ) {
     let mut resampler: Option<LinearResampler> = None;
     let mut packet_samples = Vec::new();
@@ -314,6 +332,23 @@ fn decode_loop(
     let mut resampled = Vec::new();
 
     while !stop.load(Ordering::Relaxed) {
+        if let Some(control) = control {
+            if let Some(frames) = control.take_seek_request() {
+                let seconds = frames as f64 / target_rate.max(1) as f64;
+                if let Some(time) = Time::try_from_secs_f64(seconds) {
+                    let seek = SeekTo::Time {
+                        time,
+                        track_id: Some(track_id),
+                    };
+                    if format.seek(SeekMode::Accurate, seek).is_ok() {
+                        if let Some(resampler) = resampler.as_mut() {
+                            resampler.reset();
+                        }
+                        control.publish_position(frames);
+                    }
+                }
+            }
+        }
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) | Err(_) => break,
@@ -392,6 +427,12 @@ impl LinearResampler {
             previous: [0.0; 2],
             initialized: false,
         }
+    }
+
+    fn reset(&mut self) {
+        self.position = 0.0;
+        self.previous = [0.0; 2];
+        self.initialized = false;
     }
 
     fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
@@ -473,6 +514,17 @@ mod tests {
         resampler.process(&input, &mut output);
         resampler.finish(&mut output);
         assert!((output.len() as i64 - 2_400).abs() <= 4);
+    }
+
+    #[test]
+    fn resampler_reset_restarts_interpolation() {
+        let mut resampler = LinearResampler::new(48_000, 48_000);
+        let mut output = Vec::new();
+        resampler.process(&[0.5, -0.5, 0.25, -0.25], &mut output);
+        resampler.reset();
+        output.clear();
+        resampler.process(&[0.75, -0.75], &mut output);
+        assert_eq!(output, [0.75, -0.75]);
     }
 
     #[test]

@@ -48,8 +48,8 @@ Seamless V2 est une application desktop native en Rust, local-first, organisée 
 | Module | Responsabilité | Phase |
 | --- | --- | --- |
 | `dsp` | biquads, EQ 3 bandes, filtre bipolaire, crossfader, limiteur, meters | 1 |
-| `deck` | consommation du ring buffer, état de lecture, underruns | 1 |
-| `audio` | backends cpal, décodage Symphonia, moteur de mixage | 1–4 |
+| `deck` | consommation du ring buffer, état de lecture, underruns, `PlaybackControl` atomique, contrôleur de sync PI | 1–2 |
+| `audio` | backends cpal, décodage Symphonia + seek, moteur de mixage, worker time-stretch Signalsmith, historique scratch | 1–4 |
 | `analysis` | BPM, beatgrid, tonalité, énergie, forme d'onde | 1–2 |
 | `library` | SQLite, migrations, ID3, crates, smart playlists | 3 |
 | `streaming` | YouTube Music OAuth, cache chiffré, yt-dlp sandboxé | 3 |
@@ -82,6 +82,38 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
    └──► MasterDevice
 ```
 
+## Flux audio Phase 2
+
+```
+Fichier / flux
+   │ décodage (thread dédié, symphonia) + seek sur demande
+   ▼
+Ring source lock-free
+   │
+   ▼
+Worker stretch (thread dédié, Signalsmith Stretch, hors callback)
+   │  Key Lock, pitch ±12, scratch Catmull-Rom, seek de reprise
+   ▼
+PlaybackControl atomique ◄── UI (pitch, Key Lock, sync) / sync PI
+   │
+   ▼
+Ring de lecture lock-free
+   │
+   ▼
+Callback audio (cpal) ──► Deck (EQ 3 bandes, filtre, volume)
+   │
+   ▼
+Mixage (crossfader A/B/Thru)
+   │
+   ├──► CueDevice (Phase 1 : deck B pré-crossfader)
+   ▼
+Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
+   │
+   └──► MasterDevice
+```
+
+Le worker de stretch et le décodeur ne partagent jamais de lock avec le callback : seul `PlaybackControl` (atomiques) et les ring buffers `rtrb` font le lien. Le callback ne fait que consommer le ring de lecture. La phase de sync est pour l'instant calculée dans l'UI à partir des positions source publiées par les workers ; la compensation de latence audible et la dérive < 1 ms sur 60 s restent à mesurer.
+
 ## Stockage
 
 - **SQLite** avec `user_version` et migrations versionnées : `tracks`, `tags`, `crates`, `crate_tracks`, `playlists`, `playlist_tracks`, `hot_cues`, `beatgrids`, `history`, `settings`.
@@ -101,5 +133,5 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
 - Tests unitaires par module + tests d'intégration + scénarios manuels dans `docs/manual-tests.md`.
 - CI GitHub Actions sur `push` et `pull_request` : Ubuntu, macOS, Windows.
 - `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, sanitizers, Miri.
-- Les sanitizers utilisent `--no-default-features --features audio` (moteur, décodage, callbacks) ; Miri reste sur `--no-default-features` car cpal/eframe reposent sur des FFI non supportées.
+- Les sanitizers utilisent `--no-default-features --features audio` (moteur, décodage, callbacks, worker Signalsmith) ; Miri reste sur `--no-default-features` car cpal/eframe/Signalsmith reposent sur des FFI non supportées. Les jobs qui compilent `audio` installent `clang` et `libclang-dev` (bindgen).
 - Couverture ≥ 60 % sur `audio/` et `analysis/` à partir de la Phase 1 : mesurée à ≈ 73,4 % pour `audio/` et > 95 % pour `analysis/` ; le job CI `Coverage` vérifie le seuil global testable. ASIO/JACK et le matériel réel relèvent des tests manuels.

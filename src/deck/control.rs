@@ -1,0 +1,203 @@
+//! Contrôle de lecture atomique partagé entre UI, worker et callback.
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+
+/// Sentinelle d'absence de demande de seek.
+const NO_SEEK: u64 = u64::MAX;
+/// Déplacement maximal du scratch, en trames (3 s à 48 kHz).
+const MAX_SCRATCH_OFFSET: i64 = 144_000;
+
+/// Paramètres atomiques d'une platine.
+#[derive(Debug)]
+pub struct PlaybackControl {
+    pitch_semitones: AtomicU32,
+    sync_correction: AtomicU32,
+    current_rate: AtomicU32,
+    key_lock: AtomicBool,
+    scratch: AtomicBool,
+    scratch_offset: AtomicI64,
+    seek_request: AtomicU64,
+    position_frames: AtomicU64,
+}
+
+impl Default for PlaybackControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlaybackControl {
+    /// Crée un contrôle neutre : pitch 0, correction 0, Key Lock actif.
+    pub fn new() -> Self {
+        Self {
+            pitch_semitones: AtomicU32::new(0.0_f32.to_bits()),
+            sync_correction: AtomicU32::new(0.0_f32.to_bits()),
+            current_rate: AtomicU32::new(1.0_f32.to_bits()),
+            key_lock: AtomicBool::new(true),
+            scratch: AtomicBool::new(false),
+            scratch_offset: AtomicI64::new(0),
+            seek_request: AtomicU64::new(NO_SEEK),
+            position_frames: AtomicU64::new(0),
+        }
+    }
+
+    /// Règle le pitch en demi-tons, borné à ±24.
+    pub fn set_pitch_semitones(&self, semitones: f32) {
+        let clamped = semitones.clamp(-24.0, 24.0);
+        self.pitch_semitones
+            .store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Pitch courant en demi-tons.
+    pub fn pitch_semitones(&self) -> f32 {
+        f32::from_bits(self.pitch_semitones.load(Ordering::Relaxed))
+    }
+
+    /// Taux de base imposé par le pitch, indépendamment du sync.
+    pub fn base_rate(&self) -> f32 {
+        2.0_f32.powf(self.pitch_semitones() / 12.0)
+    }
+
+    /// Règle la correction de sync, bornée à ±2 %.
+    pub fn set_sync_correction(&self, correction: f32) {
+        let clamped = correction.clamp(-0.02, 0.02);
+        self.sync_correction
+            .store(clamped.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Correction de sync courante.
+    pub fn sync_correction(&self) -> f32 {
+        f32::from_bits(self.sync_correction.load(Ordering::Relaxed))
+    }
+
+    /// Taux demandé au worker : pitch multiplié par la correction de sync.
+    pub fn target_rate(&self) -> f32 {
+        self.base_rate() * (1.0 + self.sync_correction())
+    }
+
+    /// Publie le taux réellement appliqué par le worker.
+    pub fn publish_rate(&self, rate: f32) {
+        self.current_rate.store(rate.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Taux réellement appliqué.
+    pub fn current_rate(&self) -> f32 {
+        f32::from_bits(self.current_rate.load(Ordering::Relaxed))
+    }
+
+    /// Active ou coupe le Key Lock.
+    pub fn set_key_lock(&self, enabled: bool) {
+        self.key_lock.store(enabled, Ordering::Relaxed);
+    }
+
+    /// État du Key Lock.
+    pub fn key_lock(&self) -> bool {
+        self.key_lock.load(Ordering::Relaxed)
+    }
+
+    /// Active ou coupe le scratch.
+    pub fn set_scratch(&self, enabled: bool) {
+        self.scratch.store(enabled, Ordering::Relaxed);
+    }
+
+    /// État du scratch.
+    pub fn scratch(&self) -> bool {
+        self.scratch.load(Ordering::Relaxed)
+    }
+
+    /// Déplacement du scratch relativement au point de départ, borné à ±3 s.
+    pub fn set_scratch_offset(&self, frames: i64) {
+        self.scratch_offset.store(
+            frames.clamp(-MAX_SCRATCH_OFFSET, MAX_SCRATCH_OFFSET),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Déplacement courant du scratch en trames.
+    pub fn scratch_offset(&self) -> i64 {
+        self.scratch_offset.load(Ordering::Relaxed)
+    }
+
+    /// Demande un seek en trames ; la dernière demande écrase la précédente.
+    pub fn request_seek(&self, frames: u64) {
+        self.seek_request.store(frames, Ordering::Relaxed);
+    }
+
+    /// Consomme la demande de seek, une seule fois.
+    pub fn take_seek_request(&self) -> Option<u64> {
+        let frames = self.seek_request.swap(NO_SEEK, Ordering::Relaxed);
+        (frames != NO_SEEK).then_some(frames)
+    }
+
+    /// Publie la position de lecture en trames.
+    pub fn publish_position(&self, frames: u64) {
+        self.position_frames.store(frames, Ordering::Relaxed);
+    }
+
+    /// Position de lecture courante en trames.
+    pub fn position_frames(&self) -> u64 {
+        self.position_frames.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pitch_maps_to_rate_and_clamps() {
+        let control = PlaybackControl::new();
+        control.set_pitch_semitones(12.0);
+        assert!((control.base_rate() - 2.0).abs() < 1e-6);
+        control.set_pitch_semitones(-12.0);
+        assert!((control.base_rate() - 0.5).abs() < 1e-6);
+        control.set_pitch_semitones(30.0);
+        assert_eq!(control.pitch_semitones(), 24.0);
+    }
+
+    #[test]
+    fn correction_is_bounded_and_applied() {
+        let control = PlaybackControl::new();
+        control.set_sync_correction(0.5);
+        assert_eq!(control.sync_correction(), 0.02);
+        control.set_sync_correction(-0.5);
+        assert_eq!(control.sync_correction(), -0.02);
+        control.set_pitch_semitones(12.0);
+        control.set_sync_correction(0.01);
+        assert!((control.target_rate() - 2.02).abs() < 1e-5);
+    }
+
+    #[test]
+    fn seek_is_consumed_once() {
+        let control = PlaybackControl::new();
+        assert_eq!(control.take_seek_request(), None);
+        control.request_seek(4_800);
+        assert_eq!(control.take_seek_request(), Some(4_800));
+        assert_eq!(control.take_seek_request(), None);
+    }
+
+    #[test]
+    fn published_values_are_visible() {
+        let control = PlaybackControl::new();
+        control.publish_rate(1.25);
+        control.publish_position(9_600);
+        assert_eq!(control.current_rate(), 1.25);
+        assert_eq!(control.position_frames(), 9_600);
+        assert!(control.key_lock());
+        control.set_key_lock(false);
+        control.set_scratch(true);
+        assert!(!control.key_lock());
+        assert!(control.scratch());
+    }
+
+    #[test]
+    fn scratch_offset_is_clamped_and_visible() {
+        let control = PlaybackControl::new();
+        control.set_scratch_offset(42_000);
+        assert_eq!(control.scratch_offset(), 42_000);
+        control.set_scratch_offset(i64::MAX);
+        assert_eq!(control.scratch_offset(), MAX_SCRATCH_OFFSET);
+        control.set_scratch_offset(i64::MIN);
+        assert_eq!(control.scratch_offset(), -MAX_SCRATCH_OFFSET);
+    }
+}

@@ -48,13 +48,14 @@ Les scénarios matériels restant à exécuter sont consignés dans [`manual-tes
 
 ## Phase 2 — Précision, time-stretch et performance
 
-**Statut : à venir**
+**Statut : en cours — time-stretch/Key Lock et sync implémentés partiellement, non validés**
 
-- Key Lock RubberBand (R3 offline, R2 temps réel), pitch ±12 demi-tons, brake/start, scratch haute résolution
-- Sync tempo + phase, master deck manuel/auto
-- Performance pads : 8 hot cues persistés, loops 1/32→32, loop roll, beat jump, slip, slicer 8 tranches
-- Beatgrid avancée : décalage, espacement, ancres, tap tempo
-- Critères : dérive tonale < 5 cents sur ±20 %, scratch sans clic, sync < 1 ms sur 60 s, hot cues persistés, loop roll + slip validés.
+- [x] Time-stretch/Key Lock via Signalsmith Stretch (MIT, remplace RubberBand GPL ; voir `docs/ADR-009-signalsmith-stretch.md`), pitch ±12 demi-tons, scratch cubique partiel (historique 3 s, offset positif borné, seek de reprise).
+- [ ] Brake/start configurable (contrôles non encore exposés).
+- [x] Sync tempo + phase entre deux decks (correcteur PI côté UI, master piloté par le pitch) — dérive < 1 ms sur 60 s non mesurée, phase basée sur la position source du worker.
+- [ ] Performance pads : 8 hot cues persistés, loops 1/32→32, loop roll, beat jump, slip, slicer 8 tranches.
+- [ ] Beatgrid avancée : décalage, espacement, ancres, tap tempo.
+- Critères : dérive tonale < 5 cents sur ±20 % (test FFT 440 Hz à rate 1,1 vert, pas de mesure matérielle), scratch sans clic (test de continuité vert, analyse spectrale matérielle à faire), sync < 1 ms sur 60 s (simulation PI seule), hot cues persistés, loop roll + slip validés, CI verte.
 
 ## Phase 3 — Bibliothèque, YouTube Music, Automix
 

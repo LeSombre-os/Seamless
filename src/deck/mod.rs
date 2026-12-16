@@ -1,6 +1,12 @@
 //! Platine de lecture temps réel alimentée par un ring buffer lock-free.
 
+pub mod control;
+pub mod sync;
+
 use rtrb::Consumer;
+
+pub use control::PlaybackControl;
+pub use sync::{phase_error, SyncController};
 
 /// État de lecture d'une platine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

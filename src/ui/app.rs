@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -9,8 +10,10 @@ use eframe::egui;
 
 use crate::analysis::AnalysisResult;
 use crate::audio::backend::{self, AudioOutput, BackendKind};
-use crate::audio::decode::{analyze_file, spawn_decoder, DecoderHandle};
+use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
 use crate::audio::engine::{Engine, EngineHandle};
+use crate::audio::stretch::{self, StretchWorker};
+use crate::deck::{phase_error, PlaybackControl, SyncController};
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::ui::waveform;
 
@@ -33,11 +36,15 @@ struct AnalysisMessage {
 
 struct DeckUi {
     decoder: Option<DecoderHandle>,
+    stretch: Option<StretchWorker>,
+    control: Arc<PlaybackControl>,
     path: Option<PathBuf>,
     analysis: Option<AnalysisResult>,
     analysis_generation: u64,
     error: Option<String>,
     pitch: f32,
+    key_lock: bool,
+    sync: bool,
     eq_db: [f32; 3],
     filter_knob: f32,
     resonance: f32,
@@ -47,11 +54,15 @@ impl DeckUi {
     fn new() -> Self {
         Self {
             decoder: None,
+            stretch: None,
+            control: Arc::new(PlaybackControl::new()),
             path: None,
             analysis: None,
             analysis_generation: 0,
             error: None,
             pitch: 0.0,
+            key_lock: true,
+            sync: false,
             eq_db: [0.0; 3],
             filter_knob: 0.0,
             resonance: 0.0,
@@ -59,6 +70,9 @@ impl DeckUi {
     }
 
     fn stop(&mut self) {
+        if let Some(worker) = self.stretch.take() {
+            worker.stop();
+        }
         if let Some(mut decoder) = self.decoder.take() {
             decoder.stop();
         }
@@ -80,6 +94,8 @@ pub(crate) struct SeamlessApp {
     analysis_tx: Sender<AnalysisMessage>,
     analysis_rx: Receiver<AnalysisMessage>,
     analysis_generation: u64,
+    sync_controllers: [SyncController; 2],
+    sync_last: Instant,
     status: String,
     frames: u32,
     fps: f32,
@@ -106,6 +122,11 @@ impl SeamlessApp {
             analysis_tx,
             analysis_rx,
             analysis_generation: 0,
+            sync_controllers: [
+                SyncController::new(0.4, 0.05, 0.02),
+                SyncController::new(0.4, 0.05, 0.02),
+            ],
+            sync_last: Instant::now(),
             status: "Prêt".to_string(),
             frames: 0,
             fps: 0.0,
@@ -127,11 +148,19 @@ impl SeamlessApp {
         self.analysis_generation = self.analysis_generation.wrapping_add(1);
         for deck in &mut self.decks {
             deck.stop();
+            deck.control = Arc::new(PlaybackControl::new());
             deck.path = None;
             deck.analysis = None;
             deck.analysis_generation = self.analysis_generation;
+            deck.pitch = 0.0;
+            deck.key_lock = true;
+            deck.sync = false;
             deck.error = None;
         }
+        for controller in &mut self.sync_controllers {
+            controller.reset();
+        }
+        self.sync_last = Instant::now();
         match backend::start_output(
             self.backend,
             self.master_device.as_deref(),
@@ -175,17 +204,33 @@ impl SeamlessApp {
             self.decks[index].analysis = None;
         }
         self.decks[index].error = None;
-        match spawn_decoder(&path, self.sample_rate, DECODE_RING_SAMPLES) {
+        let control = Arc::clone(&self.decks[index].control);
+        match spawn_decoder_controlled(
+            &path,
+            self.sample_rate,
+            DECODE_RING_SAMPLES,
+            Some(Arc::clone(&control)),
+        ) {
             Ok(mut decoder) => {
                 let Some(consumer) = decoder.take_consumer() else {
                     self.decks[index].error = Some("décodeur sans consommateur".to_string());
                     return;
                 };
+                let (consumer, worker) = match stretch::spawn(consumer, self.sample_rate, control) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        self.decks[index].error = Some(error.to_string());
+                        decoder.stop();
+                        return;
+                    }
+                };
                 if self.engine.attach_deck(index, consumer).is_err() {
                     self.decks[index].error = Some("file de commandes audio saturée".to_string());
+                    worker.stop();
                     decoder.stop();
                     return;
                 }
+                self.decks[index].stretch = Some(worker);
                 self.decks[index].decoder = Some(decoder);
                 self.decks[index].path = Some(path.clone());
                 self.status = format!("Chargement de {}", path.display());
@@ -214,6 +259,38 @@ impl SeamlessApp {
                     result,
                 });
             });
+    }
+
+    fn apply_tempo_sync(&mut self) {
+        let master = if self.decks[1].sync { 0 } else { 1 };
+        let follower = 1 - master;
+        if !self.decks[follower].sync || self.decks[master].sync && follower == 0 {
+            return;
+        }
+        self.decks[master].control.set_sync_correction(0.0);
+        let Some(master_bpm) = self.decks[master].analysis.as_ref().and_then(|a| a.bpm) else {
+            return;
+        };
+        let Some(follower_bpm) = self.decks[follower].analysis.as_ref().and_then(|a| a.bpm) else {
+            return;
+        };
+        let master_rate = self.decks[master].control.current_rate().max(0.01);
+        let semitones =
+            (12.0 * (master_bpm * master_rate / follower_bpm).log2()).clamp(-12.0, 12.0);
+        self.decks[follower].pitch = semitones;
+        self.decks[follower].control.set_pitch_semitones(semitones);
+
+        let beat = |bpm: f32| 60.0 / bpm as f64 * self.sample_rate as f64;
+        let master_phase =
+            (self.decks[master].control.position_frames() as f64 / beat(master_bpm)).fract();
+        let follower_phase =
+            (self.decks[follower].control.position_frames() as f64 / beat(follower_bpm)).fract();
+        let error = phase_error(master_phase as f32, follower_phase as f32);
+        let now = Instant::now();
+        let dt = now.duration_since(self.sync_last).as_secs_f32().min(0.1);
+        self.sync_last = now;
+        let correction = self.sync_controllers[follower].update(error, dt);
+        self.decks[follower].control.set_sync_correction(correction);
     }
 
     fn update_analysis(&mut self) {
@@ -398,7 +475,19 @@ impl SeamlessApp {
             }
         });
 
-        ui.add(egui::Slider::new(&mut deck.pitch, -50.0..=50.0).text("Pitch % (placeholder)"));
+        if ui
+            .add(egui::Slider::new(&mut deck.pitch, -12.0..=12.0).text("Pitch (demi-tons)"))
+            .changed()
+        {
+            deck.control.set_pitch_semitones(deck.pitch);
+        }
+        if ui.checkbox(&mut deck.key_lock, "Key Lock").changed() {
+            deck.control.set_key_lock(deck.key_lock);
+        }
+        if ui.checkbox(&mut deck.sync, "Sync tempo + phase").changed() && !deck.sync {
+            deck.control.set_sync_correction(0.0);
+            deck.control.set_pitch_semitones(deck.pitch);
+        }
 
         let bands = [EqBand::Low, EqBand::Mid, EqBand::High];
         for (band_index, band) in bands.into_iter().enumerate() {
@@ -498,6 +587,7 @@ impl eframe::App for SeamlessApp {
         ui.ctx().request_repaint();
         self.engine.drain_retired();
         self.update_analysis();
+        self.apply_tempo_sync();
         let mut start_requested = false;
         let mut actions = Vec::new();
 

@@ -372,6 +372,43 @@ La Phase 1 est validée lorsque :
 
 **Déjà validés** : MT-P1-01 (fmt, clippy, 74 tests, no-alloc, build release), MT-P1-04 (limiteur automatique), couverture ≥ 60 % (`audio/` ≈ 73,4 %, `analysis/` > 95 %), CI verte 8/8 (run `49640231246` sur `b8b9467`) et rapports de revue dans `docs/reviews/`.
 
+## Phase 2 — scénarios manuels (non validés)
+
+**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch et le sync tempo + phase approché sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Brake/start, pads, loops et beatgrid avancée restent à implémenter.
+
+### MT-P2-01 — Key Lock et pitch
+
+**Prérequis** : sortie audio active (MT-P1-02), deux morceaux chargés.
+
+1. Jouer le deck A à 128 BPM, activer Key Lock, monter le pitch à +12 demi-tons puis redescendre à -12.
+2. Couper Key Lock et refaire le geste.
+3. Comparer à l'oreille et, si possible, mesurer la fréquence d'un ton pur.
+
+**Résultat attendu** : avec Key Lock, le tempo change sans dérive tonale perceptible (cible < 5 cents sur ±20 %, non mesurée sur matériel) ; sans Key Lock, le pitch suit la vitesse ; aucun clic brutal. **Statut : non exécuté.**
+
+### MT-P2-02 — Scratch et reprise
+
+**Prérequis** : piste chargée, lecture active. **Note** : l'offset positif est borné à la trame la plus récente ; le scratch arrière est couvert.
+
+1. Activer le scratch, déplacer rapidement vers l'arrière puis revenir, relâcher.
+2. Vérifier l'absence de clic et la reprise de la lecture.
+
+**Résultat attendu** : scratch fluide, pas de clic mesurable, reprise cohérente après seek (les échantillons déjà dans le ring peuvent être rejoués brièvement). **Statut : non exécuté ; test de continuité automatisé vert.**
+
+### MT-P2-03 — Sync tempo + phase et master
+
+**Prérequis** : deux morceaux analysés avec BPM différents, chargés.
+
+1. Activer « Sync tempo + phase » sur le follower, vérifier que le pitch fader du follower est piloté.
+2. Changer le pitch du master et vérifier que le follower suit.
+3. Laisser jouer 60 s et relever l'écart de beat.
+
+**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté ; le calcul utilise la position source du worker et ne compense pas la latence audible. La simulation PI passe le seuil, pas la mesure audio.**
+
+### MT-P2-04 — Brake/start, pads et beatgrid
+
+**Statut : non implémenté.** Brake/start configurable, 8 hot cues persistés, loops 1/32→32, Loop Roll, Beat Jump, Slip, Slicer et beatgrid avancée restent à réaliser en Phase 2.
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
@@ -379,7 +416,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase | Scénarios à ajouter |
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
-| Phase 2 — Précision et performance | Key Lock, pitch, scratch, sync tempo/phase, hot cues persistés, loops et beat jump, beatgrid avancée |
+| Phase 2 — Précision et performance | MT-P2-01 à MT-P2-03 ci-dessus ; pads, loops, beat jump et beatgrid avancée restent à documenter |
 | Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |

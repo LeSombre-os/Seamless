@@ -3,3 +3,5 @@
 pub mod backend;
 pub mod decode;
 pub mod engine;
+pub mod scratch;
+pub mod stretch;

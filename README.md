@@ -8,7 +8,8 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
 - **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall (master + cue), décodage Symphonia, analyse BPM/tonalité/forme d'onde en streaming et interface egui. CI 8/8 verte sur le dernier commit ; les sorties matérielles et les objectifs de latence restent à valider manuellement.
-- Les phases 2 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
+- **Phase 2 — Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), scratch cubique partiel et sync tempo/phase approximatif côté UI. Pads, loops et beatgrid avancée restent à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
+- Les phases 3 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
 
 ## Fonctionnalités Phase 1
 
@@ -21,20 +22,29 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - Interface sombre egui, chargement par champ de chemin ou glisser-déposer, choix du backend et des périphériques, compteurs FPS/xruns.
 - Backends `cpal` : WASAPI, CoreAudio, ALSA ; ASIO et JACK sont optionnels.
 
-## Limites connues de la Phase 1
+## Fonctionnalités Phase 2 (en cours)
 
-- `Seek`, boucle et pitch sont des placeholders : le pitch n'est pas encore appliqué au flux audio.
+- Time-stretch et pitch ±12 demi-tons par worker Signalsmith Stretch hors callback ; Key Lock active/désactive la transposition.
+- Scratch avec historique de 3 s, interpolation Catmull-Rom et fondu ; offset positif borné à la trame la plus récente.
+- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; le master et son pitch pilotent le follower.
+- Seek du décodeur sur demande (`PlaybackControl::request_seek`) pour la reprise après scratch.
+
+## Limites connues de la Phase 1 et de la Phase 2 en cours
+
+- Seek, boucle et beat jump restent des placeholders côté deck ; le seek décodeur existe pour le scratch et ne vide pas le ring déjà rempli.
+- Le brake/start configurable, les hot cues, les loops, le Loop Roll, le Slip, le Slicer et l'éditeur de beatgrid ne sont pas encore implémentés.
+- Le sync de phase compare les positions source des workers (pas la latence audible compensée) ; la dérive < 1 ms sur 60 s reste à mesurer et à valider.
 - Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.
 - La latence réelle, l'absence d'xrun sur 10 minutes, le rendu à 60 FPS et la précision BPM/tonalité sur un corpus réel doivent être mesurés sur matériel, conformément à [`docs/manual-tests.md`](docs/manual-tests.md).
 - ASIO nécessite le SDK Steinberg et n'est pas compilé par la CI par défaut.
 - La taille de buffer audio n'est pas exposée : cpal choisit la configuration du périphérique.
-- L'analyse est streamée par blocs ; le beatgrid est initial et non éditable, sans gestion ½/×2 (Phase 2).
+- L'analyse est streamée par blocs ; le beatgrid est initial et non éditable, sans gestion ½/×2.
 - Les formats autres que WAV ne sont pas couverts par une fixture automatisée ; ils relèvent de `MT-P1-02`.
 
 ## Stack
 
 - **Rust stable**, MSRV 1.95
-- `cpal`, `symphonia`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`
+- `cpal`, `symphonia`, `signalsmith-stretch`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`
 - CI : GitHub Actions, matrice Ubuntu / macOS / Windows, `rustfmt`, `clippy`, sanitizers, Miri, couverture ≥ 60 % sur le code testable
 
 ## Démarrage
@@ -50,12 +60,15 @@ cargo llvm-cov --all-targets --ignore-filename-regex '(ui/|main\.rs)' --fail-und
 
 ASIO/JACK ne sont pas activés par défaut. Pour ASIO, définir `CPAL_ASIO_DIR` vers le SDK Steinberg puis compiler avec `--features asio` ; cette variante n'est pas couverte par la CI.
 
+`signalsmith-stretch` compile un wrapper C++ et utilise `bindgen` : un compilateur C++ et `libclang` sont requis. La CI installe `clang` et `libclang-dev` sous Linux ; localement, définir `LIBCLANG_PATH` vers le dossier contenant `libclang` si le build ne le trouve pas.
+
 ## Documentation
 
 - [`docs/SPEC-V2.md`](docs/SPEC-V2.md) — spécification complète
 - [`docs/ADR-000-stack.md`](docs/ADR-000-stack.md) — choix Rust
 - [`docs/ADR-001-strategie-depot.md`](docs/ADR-001-strategie-depot.md) — branche `V2`
 - [`docs/ADR-003-cpal.md`](docs/ADR-003-cpal.md) — sortie audio
+- [`docs/ADR-009-signalsmith-stretch.md`](docs/ADR-009-signalsmith-stretch.md) — time-stretch (Signalsmith Stretch MIT, remplace RubberBand GPL)
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — architecture cible
 - [`docs/roadmap.md`](docs/roadmap.md) — phases et critères d'acceptation
 - [`docs/manual-tests.md`](docs/manual-tests.md) — scénarios manuels
