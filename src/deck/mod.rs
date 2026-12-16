@@ -7,7 +7,10 @@ pub mod sync;
 use rtrb::Consumer;
 
 pub use control::PlaybackControl;
-pub use pads::{beat_jump_target, HotCue, HotCueBank, HOT_CUE_SLOTS};
+pub use pads::{
+    beat_jump_target, slice_range, HotCue, HotCueBank, LoopRoll, SlipClock, HOT_CUE_SLOTS,
+    SLICER_SLICES,
+};
 pub use sync::{phase_error, sync_deck_pair, SyncController};
 
 /// État de lecture d'une platine.

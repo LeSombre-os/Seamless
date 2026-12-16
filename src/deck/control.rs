@@ -16,6 +16,8 @@ pub struct PlaybackControl {
     key_lock: AtomicBool,
     scratch: AtomicBool,
     scratch_offset: AtomicI64,
+    slip: AtomicBool,
+    slip_target: AtomicU64,
     seek_request: AtomicU64,
     seek_lock: AtomicBool,
     seek_request_generation: AtomicU64,
@@ -50,6 +52,8 @@ impl PlaybackControl {
             key_lock: AtomicBool::new(true),
             scratch: AtomicBool::new(false),
             scratch_offset: AtomicI64::new(0),
+            slip: AtomicBool::new(false),
+            slip_target: AtomicU64::new(0),
             seek_request: AtomicU64::new(NO_SEEK),
             seek_lock: AtomicBool::new(false),
             seek_request_generation: AtomicU64::new(0),
@@ -144,6 +148,26 @@ impl PlaybackControl {
     /// Déplacement courant du scratch en trames.
     pub fn scratch_offset(&self) -> i64 {
         self.scratch_offset.load(Ordering::Relaxed)
+    }
+
+    /// Active ou coupe le mode Slip.
+    pub fn set_slip(&self, enabled: bool) {
+        self.slip.store(enabled, Ordering::Relaxed);
+    }
+
+    /// État du mode Slip.
+    pub fn slip(&self) -> bool {
+        self.slip.load(Ordering::Relaxed)
+    }
+
+    /// Publie la position virtuelle à rejoindre à la fin du Slip.
+    pub fn set_slip_target(&self, frames: u64) {
+        self.slip_target.store(frames, Ordering::Relaxed);
+    }
+
+    /// Position virtuelle du Slip.
+    pub fn slip_target(&self) -> u64 {
+        self.slip_target.load(Ordering::Relaxed)
     }
 
     fn lock_seek(&self) {
@@ -384,6 +408,19 @@ mod tests {
         control.set_scratch(true);
         assert!(!control.key_lock());
         assert!(control.scratch());
+    }
+
+    #[test]
+    fn slip_state_and_target_are_visible() {
+        let control = PlaybackControl::new();
+        assert!(!control.slip());
+        assert_eq!(control.slip_target(), 0);
+        control.set_slip_target(48_000);
+        control.set_slip(true);
+        assert!(control.slip());
+        assert_eq!(control.slip_target(), 48_000);
+        control.set_slip(false);
+        assert!(!control.slip());
     }
 
     #[test]

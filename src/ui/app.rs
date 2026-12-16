@@ -14,8 +14,8 @@ use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle
 use crate::audio::engine::{Engine, EngineHandle};
 use crate::audio::stretch::{self, StretchWorker};
 use crate::deck::{
-    beat_jump_target, phase_error, sync_deck_pair, HotCueBank, PlaybackControl, SyncController,
-    HOT_CUE_SLOTS,
+    beat_jump_target, phase_error, slice_range, sync_deck_pair, HotCueBank, LoopRoll,
+    PlaybackControl, SlipClock, SyncController, HOT_CUE_SLOTS, SLICER_SLICES,
 };
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::ui::waveform;
@@ -66,6 +66,15 @@ struct DeckUi {
     loop_in: Option<f64>,
     loop_out: Option<f64>,
     loop_beats: f32,
+    loop_roll_beats: f32,
+    loop_roll: Option<(LoopRoll, Instant)>,
+    scratch: bool,
+    scratch_seconds: f32,
+    slip: Option<SlipClock>,
+    slip_last: Instant,
+    slicer_region: Option<(u64, u64)>,
+    slicer_held: bool,
+    slicer_previous_loop: Option<(u64, u64)>,
     eq_db: [f32; 3],
     filter_knob: f32,
     resonance: f32,
@@ -94,10 +103,47 @@ impl DeckUi {
             loop_in: None,
             loop_out: None,
             loop_beats: 4.0,
+            loop_roll_beats: 0.25,
+            loop_roll: None,
+            scratch: false,
+            scratch_seconds: 0.0,
+            slip: None,
+            slip_last: Instant::now(),
+            slicer_region: None,
+            slicer_held: false,
+            slicer_previous_loop: None,
             eq_db: [0.0; 3],
             filter_knob: 0.0,
             resonance: 0.0,
         }
+    }
+
+    fn advance_slip(&mut self, sample_rate: u32) {
+        if let Some(clock) = &mut self.slip {
+            let now = Instant::now();
+            let dt = now.duration_since(self.slip_last).as_secs_f64();
+            self.slip_last = now;
+            clock.advance(dt, self.control.current_rate(), sample_rate);
+            self.control.set_slip_target(clock.target_frames());
+        }
+    }
+
+    fn reset_effects(&mut self) {
+        self.control.clear_loop();
+        self.control.set_scratch(false);
+        self.control.set_scratch_offset(0);
+        self.control.set_slip(false);
+        self.control.set_slip_target(0);
+        self.scratch = false;
+        self.scratch_seconds = 0.0;
+        self.slip = None;
+        self.slip_last = Instant::now();
+        self.loop_roll = None;
+        self.loop_in = None;
+        self.loop_out = None;
+        self.slicer_region = None;
+        self.slicer_held = false;
+        self.slicer_previous_loop = None;
     }
 
     fn stop(&mut self) {
@@ -209,9 +255,7 @@ impl SeamlessApp {
             deck.sync = false;
             deck.cues = HotCueBank::new();
             deck.cue_edit_slot = 0;
-            deck.loop_in = None;
-            deck.loop_out = None;
-            deck.control.clear_loop();
+            deck.reset_effects();
             deck.error = None;
         }
         for controller in &mut self.sync_controllers {
@@ -258,15 +302,13 @@ impl SeamlessApp {
         let same_path = self.decks[index].path.as_deref() == Some(path.as_path());
         let needs_analysis = !same_path || self.decks[index].analysis.is_none();
         self.decks[index].stop();
+        self.decks[index].reset_effects();
         if !same_path {
             self.decks[index].analysis = None;
             self.decks[index].beatgrid = None;
             self.decks[index].tap_times.clear();
             self.decks[index].cues = HotCueBank::new();
             self.decks[index].cue_edit_slot = 0;
-            self.decks[index].loop_in = None;
-            self.decks[index].loop_out = None;
-            self.decks[index].control.clear_loop();
         }
         self.decks[index].error = None;
         self.decks[index].control.set_braking(false);
@@ -632,6 +674,43 @@ impl SeamlessApp {
             }
         });
 
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut deck.scratch, "Scratch").changed() {
+                deck.control.set_scratch(deck.scratch);
+                if deck.scratch {
+                    deck.control.set_scratch_offset(
+                        (deck.scratch_seconds as f64 * sample_rate as f64).round() as i64,
+                    );
+                }
+            }
+            let offset_changed = ui
+                .add_enabled(
+                    deck.scratch,
+                    egui::Slider::new(&mut deck.scratch_seconds, -3.0..=3.0)
+                        .text("Offset scratch (s)"),
+                )
+                .changed();
+            if offset_changed && deck.scratch {
+                deck.control.set_scratch_offset(
+                    (deck.scratch_seconds as f64 * sample_rate as f64).round() as i64,
+                );
+            }
+            let mut slip_on = deck.slip.is_some();
+            if ui.checkbox(&mut slip_on, "Slip (Flux)").changed() {
+                if slip_on {
+                    let origin = deck.control.position_frames();
+                    deck.slip = Some(SlipClock::new(origin));
+                    deck.slip_last = Instant::now();
+                    deck.control.set_slip(true);
+                    deck.control.set_slip_target(origin);
+                } else if let Some(clock) = deck.slip.take() {
+                    deck.control.set_slip(false);
+                    deck.control.set_slip_target(0);
+                    deck.control.request_seek(clock.target_frames());
+                }
+            }
+        });
+
         let current_seconds = deck.control.position_frames() as f64 / sample_rate.max(1) as f64;
         ui.horizontal(|ui| {
             ui.label("Hot cues");
@@ -806,6 +885,98 @@ impl SeamlessApp {
                     ui.label(format!("{start:.2}–{end:.2} s"));
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label("Loop Roll");
+                egui::ComboBox::from_id_salt(("roll-beats", index))
+                    .selected_text(loop_beats_label(deck.loop_roll_beats))
+                    .show_ui(ui, |ui| {
+                        for beats in [1.0 / 8.0, 0.25, 0.5, 1.0, 2.0] {
+                            ui.selectable_value(
+                                &mut deck.loop_roll_beats,
+                                beats,
+                                loop_beats_label(beats),
+                            );
+                        }
+                    });
+                if deck.loop_roll.is_some() {
+                    if ui.button("Relâcher").clicked() {
+                        if let Some((roll, started)) = deck.loop_roll.take() {
+                            let target = deck.slip.map_or_else(
+                                || {
+                                    roll.release_target(
+                                        started.elapsed().as_secs_f64(),
+                                        deck.control.current_rate(),
+                                        sample_rate,
+                                    )
+                                },
+                                |clock| clock.target_frames(),
+                            );
+                            deck.control.clear_loop();
+                            deck.control.request_seek(target);
+                        }
+                    }
+                } else if ui.button("Roll").clicked() {
+                    if let Some(bpm) = bpm {
+                        let origin = deck.control.position_frames();
+                        let max_frames = (duration * sample_rate as f64) as u64;
+                        if let Some(roll) =
+                            LoopRoll::new(origin, bpm, deck.loop_roll_beats, sample_rate)
+                                .and_then(|roll| roll.with_limit(Some(max_frames)))
+                        {
+                            let (start, end) = roll.range();
+                            if deck.control.set_loop(start, end) {
+                                deck.loop_roll = Some((roll, Instant::now()));
+                            }
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Slicer");
+                let mut any_down = false;
+                for slice in 0..SLICER_SLICES {
+                    let response = ui.add(
+                        egui::Button::new(format!("{}", slice + 1))
+                            .min_size(egui::vec2(28.0, 22.0)),
+                    );
+                    if response.is_pointer_button_down_on() {
+                        any_down = true;
+                        if !deck.slicer_held {
+                            let previous = deck.control.loop_range();
+                            let max_frames = (duration * sample_rate as f64) as u64;
+                            let region = previous.or_else(|| {
+                                let start = deck
+                                    .control
+                                    .position_frames()
+                                    .min(max_frames.saturating_sub(1));
+                                let length = bpm.map_or(sample_rate as u64 * 2, |bpm| {
+                                    (4.0 * 60.0 / bpm as f64 * sample_rate as f64).round() as u64
+                                });
+                                let end = start
+                                    .saturating_add(length.max(1))
+                                    .min(max_frames.max(start.saturating_add(1)));
+                                (end > start).then_some((start, end))
+                            });
+                            deck.slicer_previous_loop = previous;
+                            deck.slicer_region = region;
+                            deck.slicer_held = true;
+                        }
+                        if let Some((start, end)) = deck.slicer_region {
+                            if let Some((slice_start, slice_end)) = slice_range(start, end, slice) {
+                                deck.control.set_loop(slice_start, slice_end);
+                            }
+                        }
+                    }
+                }
+                if !any_down && deck.slicer_held {
+                    deck.slicer_held = false;
+                    deck.slicer_region = None;
+                    deck.control.clear_loop();
+                    if let Some((start, end)) = deck.slicer_previous_loop.take() {
+                        deck.control.set_loop(start, end);
+                    }
+                }
+            });
         }
 
         if ui
@@ -956,6 +1127,10 @@ impl eframe::App for SeamlessApp {
         self.engine.drain_retired();
         self.update_analysis();
         self.apply_tempo_sync();
+        let sample_rate = self.sample_rate;
+        for deck in &mut self.decks {
+            deck.advance_slip(sample_rate);
+        }
         let mut start_requested = false;
         let mut actions = Vec::new();
 
@@ -996,8 +1171,9 @@ impl eframe::App for SeamlessApp {
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 2 : beatgrid, brake/start et sync partielle. Pads, boucles et \
-                     beat jump à venir. Déposez un fichier audio ou saisissez un chemin.",
+                    "Phase 2 : beatgrid, brake/start, sync partielle, hot cues, beat jump, \
+                     loops, Loop Roll, Slip, scratch et slicer. Persistance DB et pistes à venir. \
+                     Déposez un fichier audio ou saisissez un chemin.",
                 )
                 .small()
                 .weak(),

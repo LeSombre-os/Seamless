@@ -259,6 +259,124 @@ fn loop_wraps_work_to_loop_start() {
 }
 
 #[test]
+fn loop_roll_release_resumes_at_virtual_target() {
+    let path = std::env::temp_dir().join(format!("seamless-loop-roll-{}.wav", std::process::id()));
+    write_two_tone(&path, 48_000);
+    let control = Arc::new(PlaybackControl::new());
+    control.set_seek_handshake(true);
+    let mut decoder =
+        spawn_decoder_controlled(&path, 48_000, 9_600, Some(Arc::clone(&control))).expect("spawn");
+    let source = decoder.take_consumer().expect("consumer");
+    let (mut output, worker) =
+        seamless::audio::stretch::spawn(source, 48_000, Arc::clone(&control)).expect("worker");
+    assert!(control.set_loop(0, 24_000));
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut looped = 0_usize;
+    while looped < 48_000 * 2 && Instant::now() < deadline {
+        while output.pop().is_ok() {
+            looped += 1;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(looped >= 48_000 * 2, "boucle non drainée");
+    control.clear_loop();
+    control.request_seek(48_000);
+    let release_generation = control.seek_generation();
+    while control.seek_drain_ack() < release_generation && Instant::now() < deadline {
+        while output.pop().is_ok() {}
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        control.seek_drain_ack() >= release_generation,
+        "seek de relâchement non acquitté"
+    );
+    let mut frames = Vec::new();
+    while frames.len() < 40_960 * 2 && Instant::now() < deadline {
+        while let Ok(sample) = output.pop() {
+            frames.push(sample);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    worker.stop();
+    decoder.stop();
+    let mono: Vec<f32> = frames
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .skip(8_192)
+        .map(|frame| frame[0])
+        .collect();
+    assert!(
+        mono.len() >= 32_768,
+        "pas assez d'échantillons après relâchement"
+    );
+    let frequency = dominant_frequency(&mono, 48_000);
+    assert!(
+        (frequency - 880.0).abs() < 3.0,
+        "fréquence après Loop Roll = {frequency} Hz"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn slip_scratch_release_seeks_virtual_target() {
+    let path =
+        std::env::temp_dir().join(format!("seamless-slip-scratch-{}.wav", std::process::id()));
+    write_two_tone(&path, 48_000);
+    let control = Arc::new(PlaybackControl::new());
+    control.set_seek_handshake(true);
+    let mut decoder =
+        spawn_decoder_controlled(&path, 48_000, 9_600, Some(Arc::clone(&control))).expect("spawn");
+    let source = decoder.take_consumer().expect("consumer");
+    let (mut output, worker) =
+        seamless::audio::stretch::spawn(source, 48_000, Arc::clone(&control)).expect("worker");
+    let deadline = Instant::now() + Duration::from_secs(4);
+    control.set_slip(true);
+    control.set_slip_target(48_000);
+    control.set_scratch(true);
+    let mut scratched = 0_usize;
+    while scratched < 12_000 * 2 && Instant::now() < deadline {
+        while output.pop().is_ok() {
+            scratched += 1;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    control.set_scratch(false);
+    while control.seek_drain_ack() < 1 && Instant::now() < deadline {
+        while output.pop().is_ok() {}
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        control.seek_drain_ack() >= 1,
+        "seek de sortie de scratch non acquitté"
+    );
+    let mut frames = Vec::new();
+    while frames.len() < 40_960 * 2 && Instant::now() < deadline {
+        while let Ok(sample) = output.pop() {
+            frames.push(sample);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    worker.stop();
+    decoder.stop();
+    let mono: Vec<f32> = frames
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .skip(8_192)
+        .map(|frame| frame[0])
+        .collect();
+    assert!(mono.len() >= 32_768, "pas assez d'échantillons après slip");
+    let frequency = dominant_frequency(&mono, 48_000);
+    assert!(
+        (frequency - 880.0).abs() < 3.0,
+        "fréquence après Slip = {frequency} Hz"
+    );
+    assert!(control.position_frames() >= 48_000);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn analyzes_a_file_in_streaming_mode() {
     let path = std::env::temp_dir().join(format!("seamless-analyze-{}.wav", std::process::id()));
     write_wav(&path, 2, 48_000, 48_000 * 12, Some(120.0));

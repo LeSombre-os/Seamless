@@ -1,6 +1,6 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-16, après les commits `9767ecf` à `b167512` (voir CI du dépôt pour le dernier commit).
+> État au 2026-12-16, après les commits `9767ecf` à `e72e133` (voir CI du dépôt pour le dernier commit).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
 > être coché sans preuve.
@@ -19,6 +19,7 @@
 - [ ] **Corpus réel de 10 morceaux** pour le BPM/tonalité (Phase 1) et pour vérifier le
   beatgrid sur des morceaux réels.
 - [ ] **Scratch matériel** (geste utilisateur, analyse spectrale des clics sur signal réel).
+- [ ] **Loop Roll, Slip et Slicer matériels** : continuité aux raccords, précision de la position virtuelle Slip/au relâchement du Loop Roll et restauration de boucle au relâchement du Slicer.
 - [ ] **Persistance des hot cues** entre deux redémarrages (Phase 3, SQLite).
 - [ ] **Scratch/Cue/Seek** sur tous les formats et périphériques.
 
@@ -30,9 +31,7 @@
   n'est donc pas garanti ; mesurer et corriger la phase au niveau de la sortie.
 - [x] **Master deck côté UI** : sélecteur « Master auto / Master A / Master B » dans la barre de mixage (`sync_deck_pair`) ; le follower reste choisi uniquement si sa case sync est active. Validé par tests unitaires, à vérifier matériellement (MT-P2-03).
 - [x] **Brake/Start configurable** : rampe de vitesse dans le worker (`RateRamp`), sliders UI 50–2 000 ms, bouton Stop avec freinage et retrait du consumer après freinage ; validé par tests unitaires, à écouter sur matériel réel (MT-P2-04).
-- [ ] **Scratch** : historique arrière seulement (offset positif saturé) ; la reprise
-  passe par un seek fiabilisé (ring source vidé), mais le ring de sortie du worker peut
-  encore contenir jusqu'à ~85 ms d'anciens échantillons.
+- [ ] **Scratch** : historique arrière seulement (offset positif saturé) ; UI limitée à un offset signé -3..+3 s et une case Scratch (pas de geste continu). La reprise passe par un seek fiabilisé (ring source vidé), mais le ring de sortie du worker peut encore contenir jusqu'à ~85 ms d'anciens échantillons. Le temps virtuel Slip est approximé par horloge UI (`dt × current_rate`) plutôt que par les trames réellement rendues par le worker.
 - [x] **Seek décodeur** : handshake générationnel entre `PlaybackControl`, décodeur et
   worker (ack du décodeur, vidage du ring source, ack de drain, remise à zéro du stretch
   et de l'historique) ; clic waveform et tête de lecture suivant la position. Validé par
@@ -40,7 +39,7 @@
 - [x] **Analyse / beatgrid** : premier temps automatique (`first_beat_seconds`), `BeatGrid` éditable (décalage, BPM, ancres multiples, suppression) et tap tempo (`bpm_from_taps`) ; phase de sync UI calculée via `BeatGrid::phase_at`. Validé par tests unitaires, alignement sur corpus réel non vérifié.
 - [x] **Hot cues et Beat Jump** : `HotCueBank` (8 pads colorés par deck, nommables, effaçables) et `beat_jump_target` (±1/2/4/8/16 temps, borné à la durée) ; UI pads par deck, seek via `PlaybackControl`. Validé par tests unitaires, à vérifier matériellement (MT-P2-06) ; persistance des hot cues en DB à faire en Phase 3 (non persisté actuellement).
 - [x] **Loops manuel et longueur** : `PlaybackControl` porte une plage `[start, end[` (`set_loop`, `clear_loop`, `loop_range`) ; UI boutons « In », « Out », « Auto » (longueur 1/32 à 32 temps selon BPM) et « Loop off » ; le worker déclenche un seek au début de boucle quand la position dépasse la fin. Validé par tests unitaires et test d'intégration WAV 440/880, non validé matériellement (MT-P2-07) ; le wrap réinitialise le stretch et peut produire un léger raccord.
-- [ ] **Performance pads restants** : Loop Roll, Slip (Flux), Slicer 8 tranches - non implémentés.
+- [x] **Loop Roll, Slip et Slicer** : `LoopRoll` et `slice_range` dans `src/deck/pads.rs`, `SlipClock` pour la position virtuelle, atomiques `slip`/`slip_target` dans `PlaybackControl`, sortie scratch vers la cible Slip ; UI Loop Roll (1/8→2 temps), case Slip (Flux) et 8 boutons Slicer momentanés restaurant la boucle précédente. Validé par tests unitaires et tests d'intégration WAV 440/880, non validé matériellement (MT-P2-08) ; le wrap/seek réinitialise le stretch et peut produire un léger raccord.
 - [ ] **`EngineCommand::SetTrackInfo/SetSync`** et master côté moteur — non implémentés
   (sync géré dans l'UI pour l'instant).
 - [ ] **Allocation dans le callback** : étendre le test `no_alloc` au chemin avec deck

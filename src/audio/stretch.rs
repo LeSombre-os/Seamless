@@ -219,7 +219,11 @@ fn run(
         }
         if scratching {
             scratching = false;
-            let target = (position as i64 + control.scratch_offset()).max(0) as u64;
+            let target = if control.slip() {
+                control.slip_target()
+            } else {
+                (position as i64 + control.scratch_offset()).max(0) as u64
+            };
             control.request_seek(target);
             resume_fade = 0;
             continue;

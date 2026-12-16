@@ -74,6 +74,103 @@ impl HotCueBank {
     }
 }
 
+/// Nombre de tranches du slicer.
+pub const SLICER_SLICES: usize = 8;
+
+/// Horloge virtuelle du mode Slip, en trames source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlipClock {
+    origin_frames: u64,
+    target_frames: u64,
+}
+
+impl SlipClock {
+    /// Démarre une horloge virtuelle à `origin_frames`.
+    pub fn new(origin_frames: u64) -> Self {
+        Self {
+            origin_frames,
+            target_frames: origin_frames,
+        }
+    }
+
+    /// Fait avancer la cible virtuelle selon le temps écoulé et le taux courant.
+    pub fn advance(&mut self, elapsed_seconds: f64, rate: f32, sample_rate: u32) {
+        if elapsed_seconds > 0.0 && rate.is_finite() && rate > 0.0 && sample_rate > 0 {
+            let frames = (elapsed_seconds * rate as f64 * sample_rate as f64).round() as u64;
+            self.target_frames = self.target_frames.saturating_add(frames);
+        }
+    }
+
+    /// Position d'origine du slip.
+    pub fn origin_frames(&self) -> u64 {
+        self.origin_frames
+    }
+
+    /// Position virtuelle courante.
+    pub fn target_frames(&self) -> u64 {
+        self.target_frames
+    }
+}
+
+/// Boucle éphémère de Loop Roll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopRoll {
+    origin_frames: u64,
+    length_frames: u64,
+}
+
+impl LoopRoll {
+    /// Crée un Loop Roll de `beats` temps à partir de `origin_frames`.
+    pub fn new(origin_frames: u64, bpm: f32, beats: f32, sample_rate: u32) -> Option<Self> {
+        if !bpm.is_finite() || bpm <= 0.0 || !beats.is_finite() || beats <= 0.0 || sample_rate == 0
+        {
+            return None;
+        }
+        let length_frames = (beats as f64 * 60.0 / bpm as f64 * sample_rate as f64).round() as u64;
+        (length_frames > 0).then_some(Self {
+            origin_frames,
+            length_frames,
+        })
+    }
+
+    /// Borne la fin de la boucle à `max_frames` (fin du morceau).
+    pub fn with_limit(mut self, max_frames: Option<u64>) -> Option<Self> {
+        if let Some(max_frames) = max_frames {
+            if max_frames <= self.origin_frames {
+                return None;
+            }
+            self.length_frames = self.length_frames.min(max_frames - self.origin_frames);
+        }
+        (self.length_frames > 0).then_some(self)
+    }
+
+    /// Plage source `[début, fin[` de la boucle.
+    pub fn range(&self) -> (u64, u64) {
+        (
+            self.origin_frames,
+            self.origin_frames.saturating_add(self.length_frames),
+        )
+    }
+
+    /// Position virtuelle à rejoindre au relâchement.
+    pub fn release_target(&self, elapsed_seconds: f64, rate: f32, sample_rate: u32) -> u64 {
+        let mut clock = SlipClock::new(self.origin_frames);
+        clock.advance(elapsed_seconds, rate, sample_rate);
+        clock.target_frames()
+    }
+}
+
+/// Découpe `[start_frames, end_frames[` en huit tranches égales et renvoie `slice`.
+pub fn slice_range(start_frames: u64, end_frames: u64, slice: usize) -> Option<(u64, u64)> {
+    if start_frames >= end_frames || slice >= SLICER_SLICES {
+        return None;
+    }
+    let length = end_frames - start_frames;
+    let start = start_frames + length * slice as u64 / SLICER_SLICES as u64;
+    let end = start_frames + length * (slice as u64 + 1) / SLICER_SLICES as u64;
+    (start < end).then_some((start, end))
+}
+
 /// Calcule la position cible d'un Beat Jump de `beats` temps, bornée au morceau.
 pub fn beat_jump_target(
     position_seconds: f64,
@@ -119,6 +216,46 @@ mod tests {
         assert_eq!(bank.get(0).map(|cue| cue.name.as_str()), Some("Intro"));
         assert!(bank.clear(0));
         assert!(!bank.clear(0));
+    }
+
+    #[test]
+    fn slip_clock_advances_with_rate() {
+        let mut clock = SlipClock::new(10_000);
+        clock.advance(0.5, 1.0, 48_000);
+        assert_eq!(clock.origin_frames(), 10_000);
+        assert_eq!(clock.target_frames(), 34_000);
+        clock.advance(0.25, 2.0, 48_000);
+        assert_eq!(clock.target_frames(), 58_000);
+        clock.advance(-1.0, 1.0, 48_000);
+        assert_eq!(clock.target_frames(), 58_000);
+    }
+
+    #[test]
+    fn loop_roll_range_and_release_target() {
+        let roll = LoopRoll::new(48_000, 120.0, 0.5, 48_000).expect("loop roll");
+        assert_eq!(roll.range(), (48_000, 60_000));
+        assert_eq!(roll.release_target(0.25, 1.0, 48_000), 60_000);
+        let limited = roll.with_limit(Some(50_000)).expect("borné");
+        assert_eq!(limited.range(), (48_000, 50_000));
+        assert!(roll.with_limit(Some(48_000)).is_none());
+        assert!(LoopRoll::new(0, 0.0, 1.0, 48_000).is_none());
+        assert!(LoopRoll::new(0, 120.0, 0.0, 48_000).is_none());
+    }
+
+    #[test]
+    fn slicer_divides_range_in_eight() {
+        let (start, end) = (1_000, 9_000);
+        let mut previous = start;
+        for slice in 0..SLICER_SLICES {
+            let (a, b) = slice_range(start, end, slice).expect("tranche");
+            assert_eq!(a, previous);
+            assert_eq!(b - a, 1_000);
+            previous = b;
+        }
+        assert_eq!(previous, end);
+        assert!(slice_range(start, end, SLICER_SLICES).is_none());
+        assert!(slice_range(10, 10, 0).is_none());
+        assert!(slice_range(0, 4, 4).is_none());
     }
 
     #[test]
