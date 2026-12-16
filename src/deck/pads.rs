@@ -1,7 +1,13 @@
 //! Modèles purs des pads de performance : hot cues et beat jump.
 
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
 /// Nombre de pads de hot cue par platine.
 pub const HOT_CUE_SLOTS: usize = 8;
+/// En-tête du fichier de persistance des hot cues.
+const CUE_STORE_HEADER: &str = "seamless-hot-cues-v1";
 
 /// Hot cue stocké sur un pad.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +78,141 @@ impl HotCueBank {
     pub fn get(&self, slot: usize) -> Option<&HotCue> {
         self.slots.get(slot).and_then(Option::as_ref)
     }
+}
+
+/// Emplacement standard du fichier de hot cues dans la configuration utilisateur.
+pub fn default_cue_store_path() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
+        })
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        })
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    }?;
+    Some(base.join("seamless").join("hot_cues.tsv"))
+}
+
+fn track_key(track_path: &Path) -> String {
+    fs::canonicalize(track_path)
+        .unwrap_or_else(|_| track_path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn escape_field(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\t' => escaped.push_str("\\t"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn unescape_field(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            result.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => result.push('\t'),
+            Some('n') => result.push('\n'),
+            Some('r') => result.push('\r'),
+            Some('\\') => result.push('\\'),
+            Some(other) => {
+                result.push('\\');
+                result.push(other);
+            }
+            None => result.push('\\'),
+        }
+    }
+    result
+}
+
+/// Charge les hot cues d'une piste depuis le fichier de configuration.
+/// Un fichier absent ou illisible renvoie une banque vide.
+pub fn load_hot_cues(store_path: &Path, track_path: &Path) -> HotCueBank {
+    let mut bank = HotCueBank::new();
+    let Ok(content) = fs::read_to_string(store_path) else {
+        return bank;
+    };
+    let mut lines = content.lines();
+    if lines.next() != Some(CUE_STORE_HEADER) {
+        return bank;
+    }
+    let key = escape_field(&track_key(track_path));
+    for line in lines {
+        let mut columns = line.split('\t');
+        if columns.next() != Some(key.as_str()) {
+            continue;
+        }
+        let Some(slot) = columns.next().and_then(|slot| slot.parse::<usize>().ok()) else {
+            continue;
+        };
+        let Some(seconds) = columns.next().and_then(|value| value.parse::<f64>().ok()) else {
+            continue;
+        };
+        let Some(name) = columns.next().map(unescape_field) else {
+            continue;
+        };
+        if bank.set(slot, seconds) {
+            bank.rename(slot, name);
+        }
+    }
+    bank
+}
+
+/// Enregistre les hot cues d'une piste en préservant celles des autres pistes.
+pub fn save_hot_cues(store_path: &Path, track_path: &Path, bank: &HotCueBank) -> io::Result<()> {
+    let key = escape_field(&track_key(track_path));
+    let mut content = String::from(CUE_STORE_HEADER);
+    content.push('\n');
+    if let Ok(existing) = fs::read_to_string(store_path) {
+        let mut lines = existing.lines();
+        if lines.next() == Some(CUE_STORE_HEADER) {
+            for line in lines {
+                if !line.is_empty() && line.split('\t').next() != Some(key.as_str()) {
+                    content.push_str(line);
+                    content.push('\n');
+                }
+            }
+        }
+    }
+    for slot in 0..HOT_CUE_SLOTS {
+        if let Some(cue) = bank.get(slot) {
+            content.push_str(&format!(
+                "{key}\t{slot}\t{}\t{}\n",
+                cue.seconds,
+                escape_field(&cue.name)
+            ));
+        }
+    }
+    if let Some(parent) = store_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let temporary = store_path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temporary, content.as_bytes())?;
+    fs::rename(&temporary, store_path).inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })
 }
 
 /// Nombre de tranches du slicer.
@@ -193,6 +334,74 @@ pub fn beat_jump_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        std::env::temp_dir().join(format!(
+            "seamless-hot-cues-{}-{nanos}-{label}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn hot_cues_roundtrip_and_preserve_other_tracks() {
+        let dir = temp_dir("roundtrip");
+        let store = dir.join("hot_cues.tsv");
+        let track_a = dir.join("a.wav");
+        let track_b = dir.join("b.wav");
+        let mut bank_a = HotCueBank::new();
+        assert!(bank_a.set(0, 12.5));
+        assert!(bank_a.rename(0, "Intro\tA\nB\\C".to_string()));
+        assert!(bank_a.set(7, 42.25));
+
+        save_hot_cues(&store, &track_a, &bank_a).expect("sauvegarde A");
+        assert_eq!(load_hot_cues(&store, &track_a), bank_a);
+
+        let mut bank_b = HotCueBank::new();
+        assert!(bank_b.set(2, 5.0));
+        assert!(bank_b.rename(2, "Drop".to_string()));
+        save_hot_cues(&store, &track_b, &bank_b).expect("sauvegarde B");
+        assert_eq!(load_hot_cues(&store, &track_b), bank_b);
+        assert_eq!(load_hot_cues(&store, &track_a), bank_a);
+
+        assert!(bank_a.clear(0));
+        save_hot_cues(&store, &track_a, &bank_a).expect("sauvegarde A modifiée");
+        let reloaded_a = load_hot_cues(&store, &track_a);
+        assert!(reloaded_a.get(0).is_none());
+        assert_eq!(reloaded_a.get(7), bank_a.get(7));
+        assert_eq!(load_hot_cues(&store, &track_b), bank_b);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_or_invalid_store_yields_empty_bank() {
+        let dir = temp_dir("invalid");
+        let store = dir.join("hot_cues.tsv");
+        let track = dir.join("track.wav");
+        assert!(load_hot_cues(&store, &track).get(0).is_none());
+        fs::create_dir_all(&dir).expect("dossier test");
+        fs::write(&store, "mauvais entete\nligne\tinvalide\n").expect("fichier test");
+        assert!(load_hot_cues(&store, &track).get(0).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_store_path_lives_in_seamless_config_directory() {
+        if let Some(path) = default_cue_store_path() {
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("hot_cues.tsv")
+            );
+            assert_eq!(
+                path.parent().and_then(|parent| parent.file_name()),
+                Some(std::ffi::OsStr::new("seamless"))
+            );
+        }
+    }
 
     #[test]
     fn hot_cues_are_stored_renamed_and_cleared() {

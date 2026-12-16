@@ -14,8 +14,9 @@ use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle
 use crate::audio::engine::{Engine, EngineHandle};
 use crate::audio::stretch::{self, StretchWorker};
 use crate::deck::{
-    beat_jump_target, phase_error, slice_range, sync_deck_pair, HotCueBank, LoopRoll,
-    PlaybackControl, SlipClock, SyncController, HOT_CUE_SLOTS, SLICER_SLICES,
+    beat_jump_target, default_cue_store_path, load_hot_cues, phase_error, save_hot_cues,
+    slice_range, sync_deck_pair, HotCueBank, LoopRoll, PlaybackControl, SlipClock, SyncController,
+    HOT_CUE_SLOTS, SLICER_SLICES,
 };
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::ui::waveform;
@@ -37,6 +38,7 @@ enum DeckAction {
     Stop(usize),
     Cue(usize),
     Seek(usize, f64),
+    SaveCues(usize),
 }
 
 struct AnalysisMessage {
@@ -189,6 +191,7 @@ pub(crate) struct SeamlessApp {
     sync_controllers: [SyncController; 2],
     sync_last: Instant,
     sync_master: u8,
+    cue_store_path: Option<PathBuf>,
     status: String,
     frames: u32,
     fps: f32,
@@ -221,6 +224,7 @@ impl SeamlessApp {
             ],
             sync_last: Instant::now(),
             sync_master: 0,
+            cue_store_path: default_cue_store_path(),
             status: "Prêt".to_string(),
             frames: 0,
             fps: 0.0,
@@ -342,6 +346,11 @@ impl SeamlessApp {
                 self.decks[index].stretch = Some(worker);
                 self.decks[index].decoder = Some(decoder);
                 self.decks[index].path = Some(path.clone());
+                if !same_path {
+                    if let Some(store) = self.cue_store_path.as_deref() {
+                        self.decks[index].cues = load_hot_cues(store, &path);
+                    }
+                }
                 self.status = format!("Chargement de {}", path.display());
                 if needs_analysis {
                     self.analysis_generation = self.analysis_generation.wrapping_add(1);
@@ -477,6 +486,30 @@ impl SeamlessApp {
                     self.decks[index].control.request_seek(frames);
                     self.status =
                         format!("Deck {} : seek {:.1} s", deck_name(index), seconds.max(0.0));
+                }
+                DeckAction::SaveCues(index) => {
+                    let result = match (
+                        self.cue_store_path.as_deref(),
+                        self.decks[index].path.as_deref(),
+                    ) {
+                        (Some(store), Some(path)) => {
+                            Some(save_hot_cues(store, path, &self.decks[index].cues))
+                        }
+                        _ => None,
+                    };
+                    match result {
+                        Some(Ok(())) => {
+                            self.decks[index].error = None;
+                            self.status =
+                                format!("Deck {} : hot cues enregistrés", deck_name(index));
+                        }
+                        Some(Err(error)) => {
+                            let message = format!("sauvegarde hot cues : {error}");
+                            self.decks[index].error = Some(message.clone());
+                            self.status = format!("Deck {} : {message}", deck_name(index));
+                        }
+                        None => {}
+                    }
                 }
             }
         }
@@ -741,15 +774,17 @@ impl SeamlessApp {
                         .min_size(egui::vec2(54.0, 34.0)),
                 );
                 if response.clicked() {
-                    match cue {
+                    match &cue {
                         Some(cue) => actions.push(DeckAction::Seek(index, cue.seconds)),
                         None => {
-                            deck.cues.set(slot, current_seconds);
+                            if deck.cues.set(slot, current_seconds) {
+                                actions.push(DeckAction::SaveCues(index));
+                            }
                         }
                     }
                 }
-                if response.secondary_clicked() {
-                    deck.cues.clear(slot);
+                if response.secondary_clicked() && cue.is_some() && deck.cues.clear(slot) {
+                    actions.push(DeckAction::SaveCues(index));
                 }
                 response.on_hover_text("Clic : poser / aller au cue — clic droit : effacer");
             }
@@ -768,8 +803,10 @@ impl SeamlessApp {
                 .get(deck.cue_edit_slot)
                 .map(|cue| cue.name.clone());
             if let Some(mut name) = existing_name {
-                if ui.text_edit_singleline(&mut name).changed() {
-                    deck.cues.rename(deck.cue_edit_slot, name);
+                if ui.text_edit_singleline(&mut name).changed()
+                    && deck.cues.rename(deck.cue_edit_slot, name)
+                {
+                    actions.push(DeckAction::SaveCues(index));
                 }
             } else {
                 ui.label("(vide)");
@@ -1171,8 +1208,8 @@ impl eframe::App for SeamlessApp {
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 2 : beatgrid, brake/start, sync partielle, hot cues, beat jump, \
-                     loops, Loop Roll, Slip, scratch et slicer. Persistance DB et pistes à venir. \
+                    "Phase 2 : beatgrid, brake/start, sync partielle, hot cues persistés (fichier config), beat jump, \
+                     loops, Loop Roll, Slip, scratch et slicer. Beatgrid en base et pistes à venir. \
                      Déposez un fichier audio ou saisissez un chemin.",
                 )
                 .small()

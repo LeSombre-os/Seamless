@@ -374,7 +374,7 @@ La Phase 1 est validée lorsque :
 
 ## Phase 2 — scénarios manuels (non validés)
 
-**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch (case + offset), le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo), le sync tempo + phase approché, les hot cues (en mémoire), le Beat Jump, les loops (manuelle In/Out et longueur 1/32→32 temps), le Loop Roll, le Slip (Flux) et le Slicer 8 tranches sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Les hot cues et la beatgrid ne sont pas encore persistés en base (Phase 3 SQLite).
+**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch (case + offset), le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo), le sync tempo + phase approché, les hot cues (persistés dans un fichier de configuration), le Beat Jump, les loops (manuelle In/Out et longueur 1/32→32 temps), le Loop Roll, le Slip (Flux) et le Slicer 8 tranches sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Les hot cues sont persistés dans un fichier TSV du répertoire de configuration ; la beatgrid n'est pas encore persistée en base (Phase 3 SQLite).
 
 ### MT-P2-01 — Key Lock et pitch
 
@@ -436,8 +436,9 @@ La Phase 1 est validée lorsque :
 1. Pendant la lecture, cliquer sur un pad vide pour poser un hot cue ; cliquer à nouveau dessus pour revenir à sa position. Vérifier que le seek vise la position enregistrée.
 2. Renommer le cue dans le sélecteur « Nom du cue », puis faire un clic droit sur le pad pour l'effacer.
 3. Choisir un pas de Beat Jump (1/2/4/8/16 temps) et cliquer sur « − » ou « + » ; vérifier que la position saute du nombre de temps choisi et reste bornée au début et à la fin de la piste.
+4. Poser et renommer des cues, fermer puis relancer l'application (ou recharger la même piste dans un autre deck) : vérifier que les cues et leurs noms sont restaurés, que ceux d'une autre piste ne sont pas affectés et que l'effacement est bien persisté.
 
-**Résultat attendu** : 8 hot cues colorés par deck, nommables et effaçables ; seek de hot cue et Beat Jump fiables via le handshake décodeur/worker (le ring de sortie peut rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté matériellement ; tests unitaires `HotCueBank` et `beat_jump_target` verts. Les hot cues ne sont pas persistés entre deux redémarrages (Phase 3 SQLite).**
+**Résultat attendu** : 8 hot cues colorés par deck, nommables, effaçables et persistés par piste entre deux lancements ; seek de hot cue et Beat Jump fiables via le handshake décodeur/worker (le ring de sortie peut rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté matériellement ; tests unitaires `HotCueBank`, `beat_jump_target` et persistance TSV, plus test d'intégration `hot_cues_survive_a_reload` verts ; redémarrage réel multi-session à vérifier (MT-P2-06).**
 
 ### MT-P2-07 - Loops manuel et longueur 1/32→32 temps
 

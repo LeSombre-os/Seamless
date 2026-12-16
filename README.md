@@ -8,7 +8,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
 - **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall (master + cue), décodage Symphonia, analyse BPM/tonalité/forme d'onde en streaming et interface egui. CI 8/8 verte sur le dernier commit ; les sorties matérielles et les objectifs de latence restent à valider manuellement.
-- **Phase 2 - Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable (premier temps, BPM, ancres, tap tempo), hot cues en mémoire, Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase approximatif côté UI. La persistance DB des hot cues/beatgrid et le master côté moteur restent à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
+- **Phase 2 - Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable (premier temps, BPM, ancres, tap tempo), hot cues persistés dans un fichier de configuration, Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase approximatif côté UI. La persistance SQLite de la beatgrid et le master côté moteur restent à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
 - Les phases 3 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
 
 ## Fonctionnalités Phase 1
@@ -30,13 +30,13 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - Brake/start configurable (50–2 000 ms) : rampe de vitesse linéaire dans le worker, sliders par deck et bouton Stop qui freine avant l'arrêt.
 - Beatgrid éditable : premier temps détecté (`first_beat_seconds`), réglage du premier temps et du BPM, ancres multiples au temps courant, suppression d'ancre et tap tempo ; la phase de sync utilise la grille éditée.
 - Seek du décodeur sur demande (`PlaybackControl::request_seek`) avec handshake générationnel décodeur/worker qui vide le ring source ; clic dans la waveform et tête de lecture suivant la position.
-- Hot cues (8 pads colorés par deck, nommables, effaçables), Beat Jump ±1/2/4/8/16 temps et loops (manuelle In/Out, longueur 1/32→32 temps) ; les hot cues sont en mémoire et ne sont pas encore persistés en base. Le wrap de boucle passe par un seek qui réinitialise le time-stretch et peut produire un léger raccord.
+- Hot cues (8 pads colorés par deck, nommables, effaçables, persistés par piste dans un fichier TSV du répertoire de configuration `seamless/hot_cues.tsv`), Beat Jump ±1/2/4/8/16 temps et loops (manuelle In/Out, longueur 1/32→32 temps) ; le wrap de boucle passe par un seek qui réinitialise le time-stretch et peut produire un léger raccord.
 - Loop Roll (1/8→2 temps, retour à la position virtuelle au relâchement), Slip (Flux, horloge virtuelle UI et reprise au seek cible) et Slicer 8 tranches momentanées restaurant la boucle précédente ; Loop Roll/Slicer s'appuient sur la boucle par wrap+seek et le Slip approxime le temps virtuel par temps réel × taux courant.
 
 ## Limites connues de la Phase 1 et de la Phase 2 en cours
 
 - Le seek UI, les hot cues, le Beat Jump, les boucles, le Loop Roll, le Slip et le Slicer passent par `PlaybackControl` ; la commande Seek du deck reste un placeholder. Le ring source est vidé au seek, mais le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons (y compris au raccord de boucle). Le Slip utilise une horloge virtuelle UI et non les trames rendues par le worker.
-- Les hot cues ne sont pas encore persistés entre deux redémarrages (Phase 3 SQLite).
+- Les hot cues sont persistés dans `seamless/hot_cues.tsv` (clé = chemin canonique de la piste) ; la migration SQLite et la validation réelle sur plusieurs redémarrages restent à faire en Phase 3.
 - Le sync de phase compare les positions source des workers (pas la latence audible compensée) ; la dérive < 1 ms sur 60 s reste à mesurer et à valider.
 - Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.
 - La latence réelle, l'absence d'xrun sur 10 minutes, le rendu à 60 FPS et la précision BPM/tonalité sur un corpus réel doivent être mesurés sur matériel, conformément à [`docs/manual-tests.md`](docs/manual-tests.md).

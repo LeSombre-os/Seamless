@@ -8,8 +8,8 @@ use rtrb::Consumer;
 
 pub use control::PlaybackControl;
 pub use pads::{
-    beat_jump_target, slice_range, HotCue, HotCueBank, LoopRoll, SlipClock, HOT_CUE_SLOTS,
-    SLICER_SLICES,
+    beat_jump_target, default_cue_store_path, load_hot_cues, save_hot_cues, slice_range, HotCue,
+    HotCueBank, LoopRoll, SlipClock, HOT_CUE_SLOTS, SLICER_SLICES,
 };
 pub use sync::{phase_error, sync_deck_pair, SyncController};
 
