@@ -400,8 +400,9 @@ La Phase 1 est validée lorsque :
 **Prérequis** : deux morceaux analysés avec BPM différents, chargés.
 
 1. Activer « Sync tempo + phase » sur le follower, vérifier que le pitch fader du follower est piloté.
-2. Changer le pitch du master et vérifier que le follower suit.
-3. Laisser jouer 60 s et relever l'écart de beat.
+2. Choisir le master dans le sélecteur « Master auto / Master A / Master B » et vérifier que le follower suit le bon deck.
+3. Changer le pitch du master et vérifier que le follower suit.
+4. Laisser jouer 60 s et relever l'écart de beat.
 
 **Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté ; le calcul utilise la position source du worker et ne compense pas la latence audible. La simulation PI passe le seuil, pas la mesure audio.**
 

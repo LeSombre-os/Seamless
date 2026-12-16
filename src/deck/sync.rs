@@ -5,6 +5,25 @@ pub fn phase_error(master_phase: f32, follower_phase: f32) -> f32 {
     (master_phase - follower_phase + 0.5).rem_euclid(1.0) - 0.5
 }
 
+/// Détermine le couple `(master, follower)` selon les cases de sync et le maître manuel.
+///
+/// `manual_master` vaut `1` pour imposer le Deck A, `2` pour le Deck B, toute autre
+/// valeur laisse le choix automatique. Un deck ne peut suivre que si sa case sync est active.
+pub fn sync_deck_pair(sync_flags: [bool; 2], manual_master: u8) -> Option<(usize, usize)> {
+    let (master, follower) = match manual_master {
+        1 => (0, 1),
+        2 => (1, 0),
+        _ => {
+            if sync_flags[1] {
+                (0, 1)
+            } else {
+                (1, 0)
+            }
+        }
+    };
+    sync_flags[follower].then_some((master, follower))
+}
+
 /// Correcteur PI borné pour l'alignement de phase.
 #[derive(Debug, Clone, Copy)]
 pub struct SyncController {
@@ -70,6 +89,20 @@ mod tests {
         }
         controller.reset();
         assert!(controller.update(0.0, 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sync_deck_pair_handles_auto_and_manual_master() {
+        assert_eq!(sync_deck_pair([false, false], 0), None);
+        assert_eq!(sync_deck_pair([true, false], 0), Some((1, 0)));
+        assert_eq!(sync_deck_pair([false, true], 0), Some((0, 1)));
+        assert_eq!(sync_deck_pair([true, true], 0), Some((0, 1)));
+        assert_eq!(sync_deck_pair([true, true], 7), Some((0, 1)));
+        assert_eq!(sync_deck_pair([true, false], 1), None);
+        assert_eq!(sync_deck_pair([true, true], 1), Some((0, 1)));
+        assert_eq!(sync_deck_pair([false, true], 2), None);
+        assert_eq!(sync_deck_pair([true, true], 2), Some((1, 0)));
+        assert_eq!(sync_deck_pair([false, false], 1), None);
     }
 
     #[test]

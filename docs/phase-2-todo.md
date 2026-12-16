@@ -29,8 +29,7 @@
 - [ ] **Sync phase** : le calcul UI utilise `position_frames()` du worker (position source),
   sans compensation de la latence audible (ring + Signalsmith). Le critère < 1 ms/60 s
   n'est donc pas garanti ; mesurer et corriger la phase au niveau de la sortie.
-- [ ] **Master deck** : sélection manuelle/automatique à exposer côté UI/moteur ; le master
-  actuel est déduit des cases de sync.
+- [x] **Master deck côté UI** : sélecteur « Master auto / Master A / Master B » dans la barre de mixage (`sync_deck_pair`) ; le follower reste choisi uniquement si sa case sync est active. Validé par tests unitaires, à vérifier matériellement (MT-P2-03).
 - [x] **Brake/Start configurable** : rampe de vitesse dans le worker (`RateRamp`), sliders UI 50–2 000 ms, bouton Stop avec freinage et retrait du consumer après freinage ; validé par tests unitaires, à écouter sur matériel réel (MT-P2-04).
 - [ ] **Scratch** : historique arrière seulement (offset positif saturé), reprise avec seek
   dont le ring du décodeur n'est pas vidé (anciens échantillons brièvement audibles).

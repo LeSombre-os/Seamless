@@ -13,7 +13,7 @@ use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
 use crate::audio::engine::{Engine, EngineHandle};
 use crate::audio::stretch::{self, StretchWorker};
-use crate::deck::{phase_error, PlaybackControl, SyncController};
+use crate::deck::{phase_error, sync_deck_pair, PlaybackControl, SyncController};
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::ui::waveform;
 
@@ -119,6 +119,7 @@ pub(crate) struct SeamlessApp {
     analysis_generation: u64,
     sync_controllers: [SyncController; 2],
     sync_last: Instant,
+    sync_master: u8,
     status: String,
     frames: u32,
     fps: f32,
@@ -150,6 +151,7 @@ impl SeamlessApp {
                 SyncController::new(0.4, 0.05, 0.02),
             ],
             sync_last: Instant::now(),
+            sync_master: 0,
             status: "Prêt".to_string(),
             frames: 0,
             fps: 0.0,
@@ -188,6 +190,7 @@ impl SeamlessApp {
             controller.reset();
         }
         self.sync_last = Instant::now();
+        self.sync_master = 0;
         match backend::start_output(
             self.backend,
             self.master_device.as_deref(),
@@ -292,11 +295,11 @@ impl SeamlessApp {
     }
 
     fn apply_tempo_sync(&mut self) {
-        let master = if self.decks[1].sync { 0 } else { 1 };
-        let follower = 1 - master;
-        if !self.decks[follower].sync || self.decks[master].sync && follower == 0 {
+        let Some((master, follower)) =
+            sync_deck_pair([self.decks[0].sync, self.decks[1].sync], self.sync_master)
+        else {
             return;
-        }
+        };
         self.decks[master].control.set_sync_correction(0.0);
         let Some(master_bpm) = self.decks[master].effective_bpm() else {
             return;
@@ -674,6 +677,27 @@ impl SeamlessApp {
                 });
             if curve != self.engine.curve() {
                 self.engine.set_curve(curve);
+            }
+            let previous_master = self.sync_master;
+            egui::ComboBox::from_id_salt("sync-master")
+                .selected_text(match self.sync_master {
+                    1 => "Master A",
+                    2 => "Master B",
+                    _ => "Master auto",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.sync_master, 0, "Master auto");
+                    ui.selectable_value(&mut self.sync_master, 1, "Master A");
+                    ui.selectable_value(&mut self.sync_master, 2, "Master B");
+                });
+            if self.sync_master != previous_master {
+                for controller in &mut self.sync_controllers {
+                    controller.reset();
+                }
+                for deck in &mut self.decks {
+                    deck.control.set_sync_correction(0.0);
+                }
+                self.sync_last = Instant::now();
             }
             let mut thru = self.engine.thru();
             if ui.checkbox(&mut thru, "Thru").changed() {

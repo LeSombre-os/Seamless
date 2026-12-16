@@ -26,7 +26,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - Time-stretch et pitch ±12 demi-tons par worker Signalsmith Stretch hors callback ; Key Lock active/désactive la transposition.
 - Scratch avec historique de 3 s, interpolation Catmull-Rom et fondu ; offset positif borné à la trame la plus récente.
-- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; le master et son pitch pilotent le follower.
+- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; sélection du master automatique ou forcée sur le Deck A/B, le master et son pitch pilotent le follower.
 - Brake/start configurable (50–2 000 ms) : rampe de vitesse linéaire dans le worker, sliders par deck et bouton Stop qui freine avant l'arrêt.
 - Beatgrid éditable : premier temps détecté (`first_beat_seconds`), réglage du premier temps et du BPM, ancres multiples au temps courant, suppression d'ancre et tap tempo ; la phase de sync utilise la grille éditée.
 - Seek du décodeur sur demande (`PlaybackControl::request_seek`) pour la reprise après scratch.

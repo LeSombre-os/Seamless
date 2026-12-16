@@ -6,7 +6,7 @@ pub mod sync;
 use rtrb::Consumer;
 
 pub use control::PlaybackControl;
-pub use sync::{phase_error, SyncController};
+pub use sync::{phase_error, sync_deck_pair, SyncController};
 
 /// État de lecture d'une platine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
