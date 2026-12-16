@@ -1,4 +1,4 @@
-//! Application egui de la Phase 1.
+//! Application egui de la Phase 2.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use eframe::egui;
 
-use crate::analysis::AnalysisResult;
+use crate::analysis::{bpm_from_taps, AnalysisResult, BeatGrid};
 use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
 use crate::audio::engine::{Engine, EngineHandle};
@@ -40,6 +40,8 @@ struct DeckUi {
     control: Arc<PlaybackControl>,
     path: Option<PathBuf>,
     analysis: Option<AnalysisResult>,
+    beatgrid: Option<BeatGrid>,
+    tap_times: Vec<Instant>,
     analysis_generation: u64,
     error: Option<String>,
     pitch: f32,
@@ -60,6 +62,8 @@ impl DeckUi {
             control: Arc::new(PlaybackControl::new()),
             path: None,
             analysis: None,
+            beatgrid: None,
+            tap_times: Vec::new(),
             analysis_generation: 0,
             error: None,
             pitch: 0.0,
@@ -80,6 +84,21 @@ impl DeckUi {
         if let Some(mut decoder) = self.decoder.take() {
             decoder.stop();
         }
+    }
+
+    fn effective_bpm(&self) -> Option<f32> {
+        self.beatgrid
+            .as_ref()
+            .map(BeatGrid::bpm)
+            .or_else(|| self.analysis.as_ref().and_then(|analysis| analysis.bpm))
+    }
+
+    fn phase_at(&self, seconds: f64) -> Option<f32> {
+        if let Some(beatgrid) = &self.beatgrid {
+            return beatgrid.phase_at(seconds);
+        }
+        let bpm = self.effective_bpm()?;
+        Some((seconds * bpm as f64 / 60.0).rem_euclid(1.0) as f32)
     }
 }
 
@@ -157,6 +176,8 @@ impl SeamlessApp {
             deck.control.set_start_ms(deck.start_ms);
             deck.path = None;
             deck.analysis = None;
+            deck.beatgrid = None;
+            deck.tap_times.clear();
             deck.analysis_generation = self.analysis_generation;
             deck.pitch = 0.0;
             deck.key_lock = true;
@@ -208,6 +229,8 @@ impl SeamlessApp {
         self.decks[index].stop();
         if !same_path {
             self.decks[index].analysis = None;
+            self.decks[index].beatgrid = None;
+            self.decks[index].tap_times.clear();
         }
         self.decks[index].error = None;
         self.decks[index].control.set_braking(false);
@@ -275,10 +298,10 @@ impl SeamlessApp {
             return;
         }
         self.decks[master].control.set_sync_correction(0.0);
-        let Some(master_bpm) = self.decks[master].analysis.as_ref().and_then(|a| a.bpm) else {
+        let Some(master_bpm) = self.decks[master].effective_bpm() else {
             return;
         };
-        let Some(follower_bpm) = self.decks[follower].analysis.as_ref().and_then(|a| a.bpm) else {
+        let Some(follower_bpm) = self.decks[follower].effective_bpm() else {
             return;
         };
         let master_rate = self.decks[master].control.current_rate().max(0.01);
@@ -287,12 +310,16 @@ impl SeamlessApp {
         self.decks[follower].pitch = semitones;
         self.decks[follower].control.set_pitch_semitones(semitones);
 
-        let beat = |bpm: f32| 60.0 / bpm as f64 * self.sample_rate as f64;
-        let master_phase =
-            (self.decks[master].control.position_frames() as f64 / beat(master_bpm)).fract();
-        let follower_phase =
-            (self.decks[follower].control.position_frames() as f64 / beat(follower_bpm)).fract();
-        let error = phase_error(master_phase as f32, follower_phase as f32);
+        let sample_rate = self.sample_rate.max(1) as f64;
+        let master_seconds = self.decks[master].control.position_frames() as f64 / sample_rate;
+        let follower_seconds = self.decks[follower].control.position_frames() as f64 / sample_rate;
+        let Some(master_phase) = self.decks[master].phase_at(master_seconds) else {
+            return;
+        };
+        let Some(follower_phase) = self.decks[follower].phase_at(follower_seconds) else {
+            return;
+        };
+        let error = phase_error(master_phase, follower_phase);
         let now = Instant::now();
         let dt = now.duration_since(self.sync_last).as_secs_f32().min(0.1);
         self.sync_last = now;
@@ -308,6 +335,9 @@ impl SeamlessApp {
                 }
                 match message.result {
                     Ok(result) => {
+                        deck.beatgrid =
+                            BeatGrid::from_analysis(result.first_beat_seconds, result.bpm);
+                        deck.tap_times.clear();
                         deck.analysis = Some(result);
                         deck.error = None;
                     }
@@ -380,7 +410,7 @@ impl SeamlessApp {
     fn top_bar(&mut self, ui: &mut egui::Ui, start_requested: &mut bool) {
         ui.horizontal(|ui| {
             ui.heading(egui::RichText::new("SEAMLESS").strong());
-            ui.label("Phase 1");
+            ui.label("Phase 2");
             ui.separator();
 
             let mut backends = vec![BackendKind::Default];
@@ -439,6 +469,7 @@ impl SeamlessApp {
         load_path: &mut String,
         engine: &EngineHandle,
         actions: &mut Vec<DeckAction>,
+        sample_rate: u32,
     ) {
         ui.heading(format!("Deck {}", deck_name(index)));
         ui.horizontal(|ui| {
@@ -475,6 +506,77 @@ impl SeamlessApp {
             });
         } else {
             ui.label("Aucune analyse disponible");
+        }
+
+        if deck.beatgrid.is_some() {
+            let current_seconds = deck.control.position_frames() as f64 / sample_rate.max(1) as f64;
+            let DeckUi {
+                beatgrid,
+                tap_times,
+                ..
+            } = deck;
+            if let Some(grid) = beatgrid.as_mut() {
+                ui.horizontal(|ui| {
+                    ui.label("Beatgrid");
+                    let mut first = grid.first_beat_seconds();
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut first)
+                                .speed(0.01)
+                                .range(-60.0..=3600.0)
+                                .suffix(" s"),
+                        )
+                        .changed()
+                    {
+                        grid.set_first_beat(first);
+                    }
+                    let mut bpm = grid.bpm();
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut bpm)
+                                .speed(0.1)
+                                .range(30.0..=300.0)
+                                .suffix(" BPM"),
+                        )
+                        .changed()
+                    {
+                        grid.set_bpm(bpm);
+                    }
+                    ui.label(format!("{} ancre(s)", grid.anchors().len()));
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Ancre ici").clicked() {
+                        let bpm = grid.bpm();
+                        grid.add_anchor(current_seconds, bpm);
+                    }
+                    if ui.button("Retirer ancre").clicked() {
+                        let last = grid.anchors().len().saturating_sub(1);
+                        grid.remove_anchor(last);
+                    }
+                    if ui.button("Tap").clicked() {
+                        let now = Instant::now();
+                        if tap_times
+                            .last()
+                            .is_some_and(|last| now.duration_since(*last).as_secs_f32() > 2.0)
+                        {
+                            tap_times.clear();
+                        }
+                        if tap_times.len() >= 8 {
+                            tap_times.remove(0);
+                        }
+                        tap_times.push(now);
+                        if let Some(first) = tap_times.first() {
+                            let taps: Vec<f64> = tap_times
+                                .iter()
+                                .map(|time| time.duration_since(*first).as_secs_f64())
+                                .collect();
+                            if let Some(bpm) = bpm_from_taps(&taps) {
+                                grid.set_bpm(bpm);
+                            }
+                        }
+                    }
+                });
+            }
         }
 
         ui.horizontal(|ui| {
@@ -636,6 +738,7 @@ impl eframe::App for SeamlessApp {
                         load_path,
                         &self.engine,
                         &mut actions,
+                        self.sample_rate,
                     );
                 }
                 {
@@ -648,6 +751,7 @@ impl eframe::App for SeamlessApp {
                         load_path,
                         &self.engine,
                         &mut actions,
+                        self.sample_rate,
                     );
                 }
             });
@@ -657,8 +761,8 @@ impl eframe::App for SeamlessApp {
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 1 : boucle, pitch et seek sont des placeholders. \
-                     Déposez un fichier audio dans la fenêtre ou saisissez un chemin.",
+                    "Phase 2 : beatgrid, brake/start et sync partielle. Pads, boucles et \
+                     beat jump à venir. Déposez un fichier audio ou saisissez un chemin.",
                 )
                 .small()
                 .weak(),

@@ -1,11 +1,13 @@
 //! Analyse offline : tempo, tonalité, énergie, beatgrid et waveform.
 
+pub mod beatgrid;
 pub mod bpm;
 pub mod key;
 pub mod stream;
 pub mod waveform;
 
-pub use bpm::{bpm_from_onset, estimate_bpm, onset_envelope};
+pub use beatgrid::{bpm_from_taps, BeatAnchor, BeatGrid};
+pub use bpm::{bpm_from_onset, estimate_bpm, first_beat_seconds, onset_envelope};
 pub use key::{analyze_key, chromagram, estimate_key, Mode, MusicalKey};
 pub use stream::StreamingAnalyzer;
 pub use waveform::{compute_waveform, WaveformPeak};
@@ -15,6 +17,8 @@ pub use waveform::{compute_waveform, WaveformPeak};
 pub struct AnalysisResult {
     /// Tempo estimé en BPM.
     pub bpm: Option<f32>,
+    /// Position estimée du premier temps en secondes.
+    pub first_beat_seconds: Option<f64>,
     /// Tonalité estimée.
     pub key: Option<MusicalKey>,
     /// Énergie normalisée de 0 à 100.
@@ -32,6 +36,7 @@ pub fn analyze_mono(samples: &[f32], sample_rate: u32) -> AnalysisResult {
     if samples.is_empty() || sample_rate == 0 {
         return AnalysisResult {
             bpm: None,
+            first_beat_seconds: None,
             key: None,
             energy: 0,
             beatgrid: Vec::new(),
@@ -39,15 +44,23 @@ pub fn analyze_mono(samples: &[f32], sample_rate: u32) -> AnalysisResult {
             duration_seconds: 0.0,
         };
     }
-    let bpm = estimate_bpm(samples, sample_rate);
+    let hop_seconds = bpm::HOP_SIZE as f32 / sample_rate as f32;
+    let onset = onset_envelope(samples, sample_rate);
+    let bpm = bpm_from_onset(&onset, hop_seconds);
+    let first_beat_seconds =
+        bpm.and_then(|tempo| bpm::first_beat_seconds(&onset, tempo, hop_seconds));
     let key = analyze_key(samples, sample_rate);
     let energy = energy_level(samples);
     let beatgrid = bpm.map_or_else(Vec::new, |tempo| {
         let interval = 60.0 / tempo as f64;
-        (0..256).map(|index| index as f64 * interval).collect()
+        let start = first_beat_seconds.unwrap_or(0.0);
+        (0..256)
+            .map(|index| start + index as f64 * interval)
+            .collect()
     });
     AnalysisResult {
         bpm,
+        first_beat_seconds,
         key,
         energy,
         beatgrid,
@@ -89,6 +102,7 @@ mod tests {
         let result = analyze_mono(&[], 48_000);
         assert_eq!(result.energy, 0);
         assert!(result.waveform.is_empty());
+        assert!(result.first_beat_seconds.is_none());
     }
 
     #[test]
@@ -113,5 +127,23 @@ mod tests {
         let bpm = result.bpm.expect("bpm");
         assert!((bpm - 120.0).abs() < 0.5);
         assert!((result.beatgrid[1] - 0.5).abs() < 0.01);
+        assert!(result.first_beat_seconds.is_some());
+    }
+
+    #[test]
+    fn beatgrid_starts_on_shifted_first_beat() {
+        let offset = (0.2 * 48_000.0) as usize;
+        let mut samples = vec![0.0_f32; 48_000 * 8];
+        let interval = (60.0 / 120.0 * 48_000.0) as usize;
+        let mut index = offset;
+        while index < samples.len() {
+            samples[index] = 1.0;
+            index += interval;
+        }
+        let result = analyze_mono(&samples, 48_000);
+        let first = result.first_beat_seconds.expect("premier temps");
+        assert!((first - 0.2).abs() < 0.04, "premier temps = {first}");
+        assert!((result.beatgrid[0] - first).abs() < 1e-9);
+        assert!((result.beatgrid[1] - first - 0.5).abs() < 0.02);
     }
 }

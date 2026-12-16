@@ -3,7 +3,7 @@
 use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 
-use super::bpm::bpm_from_onset;
+use super::bpm::{bpm_from_onset, first_beat_seconds};
 use super::key::estimate_key;
 use super::waveform::WaveformPeak;
 use super::AnalysisResult;
@@ -107,7 +107,10 @@ impl StreamingAnalyzer {
             self.flush_waveform_second();
         }
         let duration = self.sample_count as f64 / self.sample_rate as f64;
-        let bpm = bpm_from_onset(&self.onset, ONSET_HOP as f32 / self.sample_rate as f32);
+        let hop_seconds = ONSET_HOP as f32 / self.sample_rate as f32;
+        let bpm = bpm_from_onset(&self.onset, hop_seconds);
+        let first_beat_seconds =
+            bpm.and_then(|tempo| first_beat_seconds(&self.onset, tempo, hop_seconds));
         let key = estimate_key(&self.chroma);
         let energy = if self.sample_count == 0 {
             0
@@ -122,8 +125,11 @@ impl StreamingAnalyzer {
         };
         let beatgrid = bpm.map_or_else(Vec::new, |tempo| {
             let interval = 60.0 / tempo as f64;
+            let start = first_beat_seconds.unwrap_or(0.0);
             let count = ((duration / interval).floor() as usize + 1).min(4_096);
-            (0..count).map(|index| index as f64 * interval).collect()
+            (0..count)
+                .map(|index| start + index as f64 * interval)
+                .collect()
         });
         let max_amplitude = self
             .waveform
@@ -153,6 +159,7 @@ impl StreamingAnalyzer {
         }
         AnalysisResult {
             bpm,
+            first_beat_seconds,
             key,
             energy,
             beatgrid,
@@ -249,6 +256,7 @@ mod tests {
         let result = analyzer.finish();
         let bpm = result.bpm.expect("bpm");
         assert!((bpm - 128.0).abs() <= 0.5, "bpm = {bpm}");
+        assert!(result.first_beat_seconds.is_some());
         assert!(result.energy > 0);
         assert!(!result.waveform.is_empty());
         assert!((result.duration_seconds - 12.0).abs() < 0.01);

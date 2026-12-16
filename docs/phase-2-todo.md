@@ -1,6 +1,7 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-16, après le commit `9767ecf` (CI `49856233970` verte).
+> État au 2026-12-16, après les commits `9767ecf` et `325772a` (CI du premier verte,
+> celle du second à confirmer).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
 > être coché sans preuve.
@@ -35,8 +36,7 @@
   dont le ring du décodeur n'est pas vidé (anciens échantillons brièvement audibles).
 - [ ] **Seek décodeur** : le ring source n'est pas vidé après `format.seek` ; un flush
   propre ou un marqueur de génération serait nécessaire.
-- [ ] **Analyse** : beatgrid commence à 0 ; pas de premier onset (`first_beat_seconds`)
-  ni d'édition (décalage, ancres, tap tempo).
+- [x] **Analyse / beatgrid** : premier temps automatique (`first_beat_seconds`), `BeatGrid` éditable (décalage, BPM, ancres multiples, suppression) et tap tempo (`bpm_from_taps`) ; phase de sync UI calculée via `BeatGrid::phase_at`. Validé par tests unitaires, alignement sur corpus réel non vérifié.
 - [ ] **Pads** : 8 hot cues, loops auto 1/32→32, loop manuel In/Out, Loop Roll, Beat Jump
   ±1/2/4/8/16, Slip (Flux), Slicer 8 tranches — non implémentés.
 - [ ] **`EngineCommand::SetTrackInfo/SetSync`** et master côté moteur — non implémentés
@@ -45,8 +45,8 @@
   stretché branché.
 - [ ] **Revue `code-reviewer`** du commit `9767ecf` non faite ; plan
   `docs/superpowers/plans/2026-12-15-phase-2-time-stretch-sync.md` non coché.
-- [ ] **Tests manquants** : premier beat/onset, analyse spectrale du scratch,
-  sync deux decks simulés avec latence.
+- [ ] **Tests manquants** : analyse spectrale du scratch, sync deux decks simulés avec
+  latence, persistance réelle de la beatgrid (Phase 3 SQLite).
 - [ ] **Build Signalsmith** : `libclang` et compilateur C++ requis (documenté dans
   `README.md`/`ADR-009`) ; vérifier que la CI Windows/macOS le fournit bien (la CI du
   commit `9767ecf` est verte, donc à conserver comme référence).

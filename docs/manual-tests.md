@@ -374,7 +374,7 @@ La Phase 1 est validée lorsque :
 
 ## Phase 2 — scénarios manuels (non validés)
 
-**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch et le sync tempo + phase approché sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Brake/start, pads, loops et beatgrid avancée restent à implémenter.
+**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch, le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo) et le sync tempo + phase approché sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Pads, loops, Beat Jump, Slip et Slicer restent à implémenter.
 
 ### MT-P2-01 — Key Lock et pitch
 
@@ -416,9 +416,20 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : freinage et démarrage progressifs sur la durée configurée, sans clic ; le deck s'arrête et le consumer est retiré après le freinage. **Statut : non exécuté ; rampe testée unitairement (tests `rate_ramp_starts_and_brakes_in_configured_time` et `brake_stops_after_configured_frames`).**
 
-### MT-P2-05 - Pads et beatgrid avancée (à venir)
+### MT-P2-05 — Beatgrid éditable et premier temps
 
-**Statut : non implémenté.** 8 hot cues persistés, loops 1/32→32, Loop Roll, Beat Jump, Slip, Slicer et beatgrid avancée (décalage, espacement, ancres multiples, tap tempo) restent à réaliser en Phase 2.
+**Prérequis** : deux morceaux chargés et analysés (BPM et premier temps détectés). **Note** : la beatgrid est éditable par deck (premier temps, BPM, ancres, tap tempo) et la phase de sync utilise cette grille.
+
+1. Vérifier le premier temps et le BPM affichés dans chaque deck, puis régler le premier temps sur le premier kick audible et le BPM sur la valeur réelle.
+2. Ajouter une ancre au temps courant sur un passage dont le tempo change, retirer l'ancre, vérifier la continuité de la grille.
+3. Taper 8 temps sur « Tap » et vérifier que le BPM converge vers 120 BPM.
+4. Activer le sync phase et vérifier que l'alignement visuel des phases reste stable pendant 30 s.
+
+**Résultat attendu** : grille alignée sur le morceau, édition sans saut de phase, tap tempo à ±1 BPM, sync phase stable visuellement. **Statut : non exécuté matériellement ; tests unitaires beatgrid/premier temps verts (phase, ancres, décalage, tap tempo).**
+
+### MT-P2-06 — Pads, loops, Beat Jump, Slip et Slicer (à venir)
+
+**Statut : non implémenté.** 8 hot cues persistés, loops auto 1/32→32, loop manuel In/Out, Loop Roll, Beat Jump ±1/2/4/8/16, Slip (Flux) et Slicer 8 tranches restent à réaliser en Phase 2.
 
 ## À compléter aux phases suivantes
 
@@ -427,7 +438,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase | Scénarios à ajouter |
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
-| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-04 ci-dessus ; pads, loops, beat jump, beatgrid avancée à documenter en MT-P2-05 |
+| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-05 ci-dessus ; pads, loops, beat jump, slip et slicer à documenter en MT-P2-06 |
 | Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |

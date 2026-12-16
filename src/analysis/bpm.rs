@@ -4,7 +4,7 @@ use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
 
 const FFT_SIZE: usize = 1024;
-const HOP_SIZE: usize = 512;
+pub(crate) const HOP_SIZE: usize = 512;
 
 /// Calcule un enveloppe d'attaques normalisée à partir d'un signal mono.
 pub fn onset_envelope(samples: &[f32], sample_rate: u32) -> Vec<f32> {
@@ -97,6 +97,70 @@ pub fn bpm_from_onset(onset: &[f32], hop_seconds: f32) -> Option<f32> {
     Some(60.0 / (refined_lag * hop_seconds))
 }
 
+/// Estime la position du premier temps alignee sur la grille du tempo.
+///
+/// L'enveloppe d'attaques est repliee sur la periode du beat pour trouver la
+/// phase la plus energetique, ramenee dans la premiere periode.
+pub fn first_beat_seconds(onset: &[f32], bpm: f32, hop_seconds: f32) -> Option<f64> {
+    if onset.is_empty()
+        || !bpm.is_finite()
+        || bpm <= 0.0
+        || !hop_seconds.is_finite()
+        || hop_seconds <= 0.0
+    {
+        return None;
+    }
+    let maximum = onset.iter().copied().fold(0.0_f32, f32::max);
+    if maximum <= 1e-6 {
+        return None;
+    }
+    let period_frames = 60.0 / (bpm as f64 * hop_seconds as f64);
+    if !period_frames.is_finite() || period_frames < 1.0 {
+        return None;
+    }
+    let substeps = 4;
+    let candidates = (period_frames * substeps as f64).ceil().max(1.0) as usize;
+    let sample_at = |frame: f64| -> f32 {
+        if frame < 0.0 || frame > (onset.len() - 1) as f64 {
+            return 0.0;
+        }
+        let low = frame.floor() as usize;
+        let high = (low + 1).min(onset.len() - 1);
+        let fraction = (frame - low as f64) as f32;
+        onset[low] * (1.0 - fraction) + onset[high] * fraction
+    };
+    let mut best_phase = 0.0_f64;
+    let mut best_score = -1.0_f64;
+    for candidate in 0..candidates {
+        let phase = candidate as f64 / substeps as f64;
+        let mut score = 0.0_f64;
+        let mut count = 0_usize;
+        let mut frame = phase;
+        while frame <= (onset.len() - 1) as f64 {
+            score += sample_at(frame) as f64;
+            count += 1;
+            frame += period_frames;
+        }
+        if count == 0 {
+            continue;
+        }
+        let average = score / count as f64;
+        if average > best_score {
+            best_score = average;
+            best_phase = phase;
+        }
+    }
+    if best_score <= 0.0 {
+        return None;
+    }
+    // Un clic exactement a l'echantillon 0 est attenue par la fenetre de Hann :
+    // une phase en toute fin de periode correspond en pratique au temps zero.
+    if period_frames - best_phase <= 2.0 {
+        best_phase = 0.0;
+    }
+    Some(best_phase * hop_seconds as f64)
+}
+
 /// Estime le tempo d'un signal mono.
 pub fn estimate_bpm(samples: &[f32], sample_rate: u32) -> Option<f32> {
     let onset = onset_envelope(samples, sample_rate);
@@ -137,5 +201,34 @@ mod tests {
     #[test]
     fn silence_has_no_tempo() {
         assert!(estimate_bpm(&vec![0.0; 48_000], 48_000).is_none());
+        assert!(first_beat_seconds(&vec![0.0; 64], 120.0, 512.0 / 48_000.0).is_none());
+    }
+
+    #[test]
+    fn finds_shifted_first_beat() {
+        let sample_rate = 48_000;
+        let bpm = 120.0_f32;
+        let offset = (0.2 * sample_rate as f32) as usize;
+        let mut samples = vec![0.0_f32; sample_rate as usize * 8];
+        let interval = (60.0 / bpm * sample_rate as f32) as usize;
+        let mut index = offset;
+        while index < samples.len() {
+            samples[index] = 1.0;
+            index += interval;
+        }
+        let onset = onset_envelope(&samples, sample_rate);
+        let first = first_beat_seconds(&onset, bpm, HOP_SIZE as f32 / sample_rate as f32)
+            .expect("premier temps");
+        assert!((first - 0.2).abs() < 0.04, "premier temps = {first}");
+    }
+
+    #[test]
+    fn click_at_zero_has_first_beat_at_zero() {
+        let sample_rate = 48_000;
+        let samples = click_track(120.0, sample_rate, 4);
+        let onset = onset_envelope(&samples, sample_rate);
+        let first = first_beat_seconds(&onset, 120.0, HOP_SIZE as f32 / sample_rate as f32)
+            .expect("premier temps");
+        assert!(first < 0.04, "premier temps = {first}");
     }
 }

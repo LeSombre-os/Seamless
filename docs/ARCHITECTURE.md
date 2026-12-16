@@ -113,7 +113,9 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
    └──► MasterDevice
 ```
 
-Le worker de stretch et le décodeur ne partagent jamais de lock avec le callback : seul `PlaybackControl` (atomiques) et les ring buffers `rtrb` font le lien. Le callback ne fait que consommer le ring de lecture. Au freinage, le worker ramène sa vitesse à zéro puis le moteur retire le consumer une fois la durée de brake écoulée. La phase de sync est pour l'instant calculée dans l'UI à partir des positions source publiées par les workers ; la compensation de latence audible et la dérive < 1 ms sur 60 s restent à mesurer.
+Le worker de stretch et le décodeur ne partagent jamais de lock avec le callback : seul `PlaybackControl` (atomiques) et les ring buffers `rtrb` font le lien. Le callback ne fait que consommer le ring de lecture. Au freinage, le worker ramène sa vitesse à zéro puis le moteur retire le consumer une fois la durée de brake écoulée.
+
+L'analyse fournit `first_beat_seconds` (phase la plus probable de l'enveloppe d'onset repliée sur la période du BPM) et la beatgrid initiale démarre sur ce temps. L'UI expose un `BeatGrid` éditable par deck : premier temps, BPM/espacement, ancres multiples au temps courant et tap tempo (`bpm_from_taps`). La phase de sync est calculée dans l'UI avec `BeatGrid::phase_at` à partir des positions source publiées par les workers ; la compensation de latence audible et la dérive < 1 ms sur 60 s restent à mesurer.
 
 ## Stockage
 
