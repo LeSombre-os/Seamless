@@ -174,6 +174,52 @@ fn seek_repositions_the_decoder() {
 }
 
 #[test]
+fn seek_is_handshaked_between_decoder_and_worker() {
+    let path =
+        std::env::temp_dir().join(format!("seamless-seek-worker-{}.wav", std::process::id()));
+    write_two_tone(&path, 48_000);
+    let control = Arc::new(PlaybackControl::new());
+    control.set_seek_handshake(true);
+    let mut decoder =
+        spawn_decoder_controlled(&path, 48_000, 9_600, Some(Arc::clone(&control))).expect("spawn");
+    let source = decoder.take_consumer().expect("consumer");
+    let (mut output, worker) =
+        seamless::audio::stretch::spawn(source, 48_000, Arc::clone(&control)).expect("worker");
+    std::thread::sleep(Duration::from_millis(20));
+    control.request_seek(48_000);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while control.seek_drain_ack() < 1 && Instant::now() < deadline {
+        while output.pop().is_ok() {}
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(control.seek_drain_ack() >= 1, "seek non acquitté");
+    let mut frames = Vec::new();
+    while frames.len() < 40_960 * 2 && Instant::now() < deadline {
+        while let Ok(sample) = output.pop() {
+            frames.push(sample);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    worker.stop();
+    decoder.stop();
+    let mono: Vec<f32> = frames
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .skip(8_192)
+        .map(|frame| frame[0])
+        .collect();
+    assert!(mono.len() >= 32_768, "pas assez d'échantillons après seek");
+    let frequency = dominant_frequency(&mono, 48_000);
+    assert!(
+        (frequency - 880.0).abs() < 3.0,
+        "fréquence = {frequency} Hz"
+    );
+    assert!(control.position_frames() >= 48_000);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn analyzes_a_file_in_streaming_mode() {
     let path = std::env::temp_dir().join(format!("seamless-analyze-{}.wav", std::process::id()));
     write_wav(&path, 2, 48_000, 48_000 * 12, Some(120.0));

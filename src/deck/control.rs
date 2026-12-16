@@ -17,6 +17,14 @@ pub struct PlaybackControl {
     scratch: AtomicBool,
     scratch_offset: AtomicI64,
     seek_request: AtomicU64,
+    seek_lock: AtomicBool,
+    seek_request_generation: AtomicU64,
+    seek_generation: AtomicU64,
+    seek_target: AtomicU64,
+    seek_ack: AtomicU64,
+    seek_ack_target: AtomicU64,
+    seek_drain_ack: AtomicU64,
+    seek_handshake: AtomicBool,
     position_frames: AtomicU64,
     braking: AtomicBool,
     brake_ms: AtomicU32,
@@ -40,6 +48,14 @@ impl PlaybackControl {
             scratch: AtomicBool::new(false),
             scratch_offset: AtomicI64::new(0),
             seek_request: AtomicU64::new(NO_SEEK),
+            seek_lock: AtomicBool::new(false),
+            seek_request_generation: AtomicU64::new(0),
+            seek_generation: AtomicU64::new(0),
+            seek_target: AtomicU64::new(0),
+            seek_ack: AtomicU64::new(0),
+            seek_ack_target: AtomicU64::new(0),
+            seek_drain_ack: AtomicU64::new(0),
+            seek_handshake: AtomicBool::new(false),
             position_frames: AtomicU64::new(0),
             braking: AtomicBool::new(false),
             brake_ms: AtomicU32::new(250),
@@ -124,15 +140,90 @@ impl PlaybackControl {
         self.scratch_offset.load(Ordering::Relaxed)
     }
 
+    fn lock_seek(&self) {
+        while self
+            .seek_lock
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::hint::spin_loop();
+        }
+    }
+
+    fn unlock_seek(&self) {
+        self.seek_lock.store(false, Ordering::Release);
+    }
+
     /// Demande un seek en trames ; la dernière demande écrase la précédente.
     pub fn request_seek(&self, frames: u64) {
+        self.lock_seek();
+        let generation = self.seek_generation.load(Ordering::Relaxed).wrapping_add(1);
+        self.seek_request_generation
+            .store(generation, Ordering::Relaxed);
+        self.seek_target.store(frames, Ordering::Relaxed);
+        self.seek_generation.store(generation, Ordering::Release);
         self.seek_request.store(frames, Ordering::Relaxed);
+        self.unlock_seek();
+    }
+
+    /// Consomme la demande de seek avec sa génération, une seule fois.
+    pub(crate) fn take_seek_with_generation(&self) -> Option<(u64, u64)> {
+        self.lock_seek();
+        let frames = self.seek_request.swap(NO_SEEK, Ordering::Relaxed);
+        let generation = self.seek_request_generation.load(Ordering::Relaxed);
+        self.unlock_seek();
+        (frames != NO_SEEK).then_some((frames, generation))
     }
 
     /// Consomme la demande de seek, une seule fois.
     pub fn take_seek_request(&self) -> Option<u64> {
-        let frames = self.seek_request.swap(NO_SEEK, Ordering::Relaxed);
-        (frames != NO_SEEK).then_some(frames)
+        self.take_seek_with_generation().map(|(frames, _)| frames)
+    }
+
+    /// Dernière génération de seek demandée.
+    pub fn seek_generation(&self) -> u64 {
+        self.seek_generation.load(Ordering::Acquire)
+    }
+
+    /// Dernière cible de seek demandée, en trames.
+    pub fn seek_target(&self) -> u64 {
+        self.seek_target.load(Ordering::Relaxed)
+    }
+
+    /// Signale que le décodeur a traité la génération et publié la cible atteinte.
+    pub fn acknowledge_seek(&self, generation: u64, target_frames: u64) {
+        self.seek_ack_target.store(target_frames, Ordering::Relaxed);
+        self.seek_ack.store(generation, Ordering::Release);
+    }
+
+    /// Dernière génération acquittée par le décodeur.
+    pub fn seek_ack(&self) -> u64 {
+        self.seek_ack.load(Ordering::Acquire)
+    }
+
+    /// Cible atteinte associée au dernier acquittement décodeur.
+    pub fn seek_ack_target(&self) -> u64 {
+        self.seek_ack_target.load(Ordering::Relaxed)
+    }
+
+    /// Signale que le worker a vidé son ring source pour cette génération.
+    pub fn acknowledge_seek_drain(&self, generation: u64) {
+        self.seek_drain_ack.store(generation, Ordering::Release);
+    }
+
+    /// Dernière génération vidée par le worker.
+    pub fn seek_drain_ack(&self) -> u64 {
+        self.seek_drain_ack.load(Ordering::Acquire)
+    }
+
+    /// Active le handshake décodeur/worker autour des seeks.
+    pub fn set_seek_handshake(&self, enabled: bool) {
+        self.seek_handshake.store(enabled, Ordering::Release);
+    }
+
+    /// État du handshake de seek.
+    pub fn seek_handshake(&self) -> bool {
+        self.seek_handshake.load(Ordering::Acquire)
     }
 
     /// Publie la position de lecture en trames.
@@ -212,6 +303,27 @@ mod tests {
         control.request_seek(4_800);
         assert_eq!(control.take_seek_request(), Some(4_800));
         assert_eq!(control.take_seek_request(), None);
+    }
+
+    #[test]
+    fn seek_handshake_tracks_generation_and_ack() {
+        let control = PlaybackControl::new();
+        assert!(!control.seek_handshake());
+        control.set_seek_handshake(true);
+        assert!(control.seek_handshake());
+        control.request_seek(1_200);
+        assert_eq!(control.seek_generation(), 1);
+        assert_eq!(control.take_seek_with_generation(), Some((1_200, 1)));
+        assert_eq!(control.take_seek_with_generation(), None);
+        control.acknowledge_seek(1, 1_200);
+        assert_eq!(control.seek_ack(), 1);
+        assert_eq!(control.seek_ack_target(), 1_200);
+        assert!(control.seek_drain_ack() < control.seek_ack());
+        control.acknowledge_seek_drain(1);
+        assert!(control.seek_drain_ack() >= control.seek_ack());
+        control.request_seek(9_600);
+        assert_eq!(control.seek_generation(), 2);
+        assert_eq!(control.take_seek_request(), Some(9_600));
     }
 
     #[test]

@@ -177,7 +177,28 @@ fn run(
     let mut scratch_fade = 0_usize;
     let mut resume_fade = FADE_FRAMES;
     let mut ramp = RateRamp::new();
+    let mut processed_seek_generation = 0_u64;
     while !stop.load(Ordering::Relaxed) && !output.is_abandoned() {
+        if !control.scratch() && control.seek_generation() != processed_seek_generation {
+            let seek = if control.seek_handshake() {
+                service_seek(&mut source, control, processed_seek_generation, stop)
+            } else {
+                Some((control.seek_generation(), control.seek_target()))
+            };
+            let Some((generation, target)) = seek else {
+                break;
+            };
+            processed_seek_generation = generation;
+            position = target;
+            control.publish_position(position);
+            if !control.seek_handshake() {
+                control.acknowledge_seek_drain(generation);
+            }
+            history.clear();
+            stretch.reset();
+            resume_fade = 0;
+            continue;
+        }
         if control.scratch() {
             if !scratching {
                 scratching = true;
@@ -199,12 +220,9 @@ fn run(
         if scratching {
             scratching = false;
             let target = (position as i64 + control.scratch_offset()).max(0) as u64;
-            position = target;
-            control.publish_position(position);
-            control.request_seek(position);
-            history.clear();
-            stretch.reset();
+            control.request_seek(target);
             resume_fade = 0;
+            continue;
         }
         let target_rate = control.target_rate().clamp(0.5, 2.0);
         let speed = ramp.update(
@@ -228,8 +246,16 @@ fn run(
         let input_frames = ((OUTPUT_FRAMES as f32 * rate) as usize).clamp(64, MAX_INPUT_FRAMES);
         let transpose = if control.key_lock() { 1.0 } else { rate };
         stretch.set_transpose_factor(transpose, None);
-        if !read_frames(&mut source, &mut input[..input_frames * 2], stop) {
-            break;
+        match read_frames(
+            &mut source,
+            &mut input[..input_frames * 2],
+            stop,
+            control,
+            processed_seek_generation,
+        ) {
+            ReadOutcome::Filled => {}
+            ReadOutcome::SeekPending => continue,
+            ReadOutcome::Stopped => break,
         }
         for frame in input[..input_frames * 2].as_chunks::<2>().0 {
             history.push([frame[0], frame[1]]);
@@ -253,17 +279,55 @@ fn run(
     }
 }
 
-fn read_frames(consumer: &mut Consumer<f32>, buffer: &mut [f32], stop: &AtomicBool) -> bool {
+fn service_seek(
+    source: &mut Consumer<f32>,
+    control: &PlaybackControl,
+    processed: u64,
+    stop: &AtomicBool,
+) -> Option<(u64, u64)> {
+    loop {
+        if stop.load(Ordering::Relaxed) || source.is_abandoned() {
+            return None;
+        }
+        // Le décodeur peut être bloqué sur un ring plein avant de traiter le seek.
+        while source.pop().is_ok() {}
+        let ack = control.seek_ack();
+        if ack > processed {
+            while source.pop().is_ok() {}
+            let target = control.seek_ack_target();
+            control.acknowledge_seek_drain(ack);
+            return Some((ack, target));
+        }
+        thread::park_timeout(Duration::from_millis(1));
+    }
+}
+
+enum ReadOutcome {
+    Filled,
+    SeekPending,
+    Stopped,
+}
+
+fn read_frames(
+    consumer: &mut Consumer<f32>,
+    buffer: &mut [f32],
+    stop: &AtomicBool,
+    control: &PlaybackControl,
+    processed_seek_generation: u64,
+) -> ReadOutcome {
     let needed = buffer.len();
     loop {
         if stop.load(Ordering::Relaxed) || consumer.is_abandoned() {
-            return false;
+            return ReadOutcome::Stopped;
+        }
+        if !control.scratch() && control.seek_generation() != processed_seek_generation {
+            return ReadOutcome::SeekPending;
         }
         if consumer.slots() >= needed {
             for sample in buffer.iter_mut() {
                 *sample = consumer.pop().unwrap_or(0.0);
             }
-            return true;
+            return ReadOutcome::Filled;
         }
         thread::park_timeout(Duration::from_millis(1));
     }

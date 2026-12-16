@@ -333,8 +333,9 @@ fn decode_loop(
 
     while !stop.load(Ordering::Relaxed) {
         if let Some(control) = control {
-            if let Some(frames) = control.take_seek_request() {
+            if let Some((frames, generation)) = control.take_seek_with_generation() {
                 let seconds = frames as f64 / target_rate.max(1) as f64;
+                let mut reached = frames;
                 if let Some(time) = Time::try_from_secs_f64(seconds) {
                     let seek = SeekTo::Time {
                         time,
@@ -345,6 +346,22 @@ fn decode_loop(
                             resampler.reset();
                         }
                         control.publish_position(frames);
+                    } else {
+                        reached = control.position_frames();
+                    }
+                } else {
+                    reached = control.position_frames();
+                }
+                control.acknowledge_seek(generation, reached);
+                if control.seek_handshake() {
+                    while !stop.load(Ordering::Relaxed)
+                        && !producer.is_abandoned()
+                        && control.seek_drain_ack() < generation
+                    {
+                        thread::park_timeout(Duration::from_millis(1));
+                    }
+                    if stop.load(Ordering::Relaxed) || producer.is_abandoned() {
+                        return;
                     }
                 }
             }

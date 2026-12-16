@@ -237,6 +237,7 @@ impl SeamlessApp {
         }
         self.decks[index].error = None;
         self.decks[index].control.set_braking(false);
+        self.decks[index].control.set_seek_handshake(true);
         let control = Arc::clone(&self.decks[index].control);
         match spawn_decoder_controlled(
             &path,
@@ -396,16 +397,12 @@ impl SeamlessApp {
                         self.status = format!("Deck {} : aucune piste chargée", deck_name(index));
                     }
                 }
-                DeckAction::Seek(index, seconds) => match self.engine.seek(index, seconds) {
-                    Ok(()) => {
-                        self.status = format!(
-                            "Deck {} : seek {:.1} s (placeholder Phase 1)",
-                            deck_name(index),
-                            seconds
-                        );
-                    }
-                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
-                },
+                DeckAction::Seek(index, seconds) => {
+                    let frames = (seconds.max(0.0) * self.sample_rate as f64) as u64;
+                    self.decks[index].control.request_seek(frames);
+                    self.status =
+                        format!("Deck {} : seek {:.1} s", deck_name(index), seconds.max(0.0));
+                }
             }
         }
     }
@@ -486,8 +483,13 @@ impl SeamlessApp {
         }
 
         if let Some(analysis) = &deck.analysis {
-            // Phase 1 : la tête de lecture reste statique (position non suivie).
-            if let Some(position) = waveform::draw(ui, &analysis.waveform, 0.0) {
+            let current_seconds = deck.control.position_frames() as f64 / sample_rate.max(1) as f64;
+            let playhead = if analysis.duration_seconds > 0.0 {
+                (current_seconds / analysis.duration_seconds).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            if let Some(position) = waveform::draw(ui, &analysis.waveform, playhead) {
                 actions.push(DeckAction::Seek(
                     index,
                     position as f64 * analysis.duration_seconds,

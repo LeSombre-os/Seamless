@@ -50,7 +50,7 @@ Les scénarios matériels restant à exécuter sont consignés dans [`manual-tes
 
 **Statut : en cours — time-stretch/Key Lock, brake/start, beatgrid éditable et sync partielle, non validés matériellement**
 
-- [x] Time-stretch/Key Lock via Signalsmith Stretch (MIT, remplace RubberBand GPL ; voir `docs/ADR-009-signalsmith-stretch.md`), pitch ±12 demi-tons, scratch cubique partiel (historique 3 s, offset positif borné, seek de reprise).
+- [x] Time-stretch/Key Lock via Signalsmith Stretch (MIT, remplace RubberBand GPL ; voir `docs/ADR-009-signalsmith-stretch.md`), pitch ±12 demi-tons, scratch cubique partiel (historique 3 s, offset positif borné, seek de reprise fiabilisé par handshake générationnel décodeur/worker).
 - [x] Brake/start configurable : durées 50–2000 ms, rampe de vitesse dans le worker (ring de sortie réduit à 8 192 échantillons), sliders UI et bouton Stop avec freinage — validé par tests unitaires, pas encore à l'écoute matérielle.
 - [x] Sync tempo + phase entre deux decks (correcteur PI côté UI, sélection du master auto/A/B côté UI, master piloté par le pitch) — dérive < 1 ms sur 60 s non mesurée, phase basée sur la position source du worker.
 - [ ] Performance pads : 8 hot cues persistés, loops 1/32→32, loop roll, beat jump, slip, slicer 8 tranches.

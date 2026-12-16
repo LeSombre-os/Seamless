@@ -392,8 +392,9 @@ La Phase 1 est validée lorsque :
 
 1. Activer le scratch, déplacer rapidement vers l'arrière puis revenir, relâcher.
 2. Vérifier l'absence de clic et la reprise de la lecture.
+3. Cliquer dans la waveform pour demander un seek ; vérifier que la tête de lecture et le son reprennent à la position visée.
 
-**Résultat attendu** : scratch fluide, pas de clic mesurable, reprise cohérente après seek (les échantillons déjà dans le ring peuvent être rejoués brièvement). **Statut : non exécuté ; test de continuité automatisé vert.**
+**Résultat attendu** : scratch fluide, pas de clic mesurable, reprise cohérente après seek (le ring source est vidé par handshake ; le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté ; tests automatisés de continuité et de seek décodeur+worker verts.**
 
 ### MT-P2-03 — Sync tempo + phase et master
 

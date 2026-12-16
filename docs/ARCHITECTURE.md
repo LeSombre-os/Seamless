@@ -86,13 +86,13 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
 
 ```
 Fichier / flux
-   │ décodage (thread dédié, symphonia) + seek sur demande
+   │ décodage (thread dédié, symphonia) + seek sur demande (handshake avec le worker)
    ▼
 Ring source lock-free
    │
    ▼
 Worker stretch (thread dédié, Signalsmith Stretch, hors callback)
-   │  Key Lock, pitch ±12, scratch Catmull-Rom, seek de reprise
+   │  Key Lock, pitch ±12, scratch Catmull-Rom, seek UI/scratch
    │  Rampe de vitesse brake/start (50–2 000 ms), ring de sortie 8 192 échantillons
    ▼
 PlaybackControl atomique ◄── UI (pitch, Key Lock, sync) / sync PI
@@ -113,9 +113,9 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms)
    └──► MasterDevice
 ```
 
-Le worker de stretch et le décodeur ne partagent jamais de lock avec le callback : seul `PlaybackControl` (atomiques) et les ring buffers `rtrb` font le lien. Le callback ne fait que consommer le ring de lecture. Au freinage, le worker ramène sa vitesse à zéro puis le moteur retire le consumer une fois la durée de brake écoulée.
+Le worker de stretch et le décodeur ne partagent jamais de lock avec le callback : seul `PlaybackControl` (atomiques) et les ring buffers `rtrb` font le lien. Le callback ne fait que consommer le ring de lecture. Au freinage, le worker ramène sa vitesse à zéro puis le moteur retire le consumer une fois la durée de brake écoulée. Un seek demandé par `PlaybackControl::request_seek` incrémente une génération : le décodeur fait `format.seek`, acquitte puis attend que le worker ait vidé le ring source avant de reprendre le décodage ; le worker réinitialise stretch et historique et republie la position. Le ring de sortie n'est pas purgé : jusqu'à ~85 ms d'anciens échantillons peuvent encore être lus.
 
-L'analyse fournit `first_beat_seconds` (phase la plus probable de l'enveloppe d'onset repliée sur la période du BPM) et la beatgrid initiale démarre sur ce temps. L'UI expose un `BeatGrid` éditable par deck : premier temps, BPM/espacement, ancres multiples au temps courant et tap tempo (`bpm_from_taps`). Le couple master/follower est choisi dans l'UI par `sync_deck_pair` (auto, Master A ou Master B). La phase de sync est calculée dans l'UI avec `BeatGrid::phase_at` à partir des positions source publiées par les workers ; la compensation de latence audible et la dérive < 1 ms sur 60 s restent à mesurer.
+L'analyse fournit `first_beat_seconds` (phase la plus probable de l'enveloppe d'onset repliée sur la période du BPM) et la beatgrid initiale démarre sur ce temps. L'UI expose un `BeatGrid` éditable par deck : premier temps, BPM/espacement, ancres multiples au temps courant et tap tempo (`bpm_from_taps`). Le couple master/follower est choisi dans l'UI par `sync_deck_pair` (auto, Master A ou Master B). La phase de sync est calculée dans l'UI avec `BeatGrid::phase_at` à partir des positions source publiées par les workers ; la compensation de latence audible et la dérive < 1 ms sur 60 s restent à mesurer. Un clic sur la waveform demande un seek via `PlaybackControl` et la tête de lecture suit `position_frames`.
 
 ## Stockage
 

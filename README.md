@@ -29,11 +29,11 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; sélection du master automatique ou forcée sur le Deck A/B, le master et son pitch pilotent le follower.
 - Brake/start configurable (50–2 000 ms) : rampe de vitesse linéaire dans le worker, sliders par deck et bouton Stop qui freine avant l'arrêt.
 - Beatgrid éditable : premier temps détecté (`first_beat_seconds`), réglage du premier temps et du BPM, ancres multiples au temps courant, suppression d'ancre et tap tempo ; la phase de sync utilise la grille éditée.
-- Seek du décodeur sur demande (`PlaybackControl::request_seek`) pour la reprise après scratch.
+- Seek du décodeur sur demande (`PlaybackControl::request_seek`) avec handshake générationnel décodeur/worker qui vide le ring source ; clic dans la waveform et tête de lecture suivant la position.
 
 ## Limites connues de la Phase 1 et de la Phase 2 en cours
 
-- Seek, boucle et beat jump restent des placeholders côté deck ; le seek décodeur existe pour le scratch et ne vide pas le ring déjà rempli.
+- Le seek UI passe par `PlaybackControl` ; la commande Seek du deck, la boucle et le beat jump restent des placeholders. Le ring source est vidé au seek, mais le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons.
 - Les hot cues, les loops, le Loop Roll, le Slip et le Slicer ne sont pas encore implémentés.
 - Le sync de phase compare les positions source des workers (pas la latence audible compensée) ; la dérive < 1 ms sur 60 s reste à mesurer et à valider.
 - Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.

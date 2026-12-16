@@ -1,7 +1,6 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-16, après les commits `9767ecf` et `325772a` (CI du premier verte,
-> celle du second à confirmer).
+> État au 2026-12-16, après les commits `9767ecf` à `084274d` (voir CI du dépôt pour
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
 > être coché sans preuve.
@@ -31,10 +30,13 @@
   n'est donc pas garanti ; mesurer et corriger la phase au niveau de la sortie.
 - [x] **Master deck côté UI** : sélecteur « Master auto / Master A / Master B » dans la barre de mixage (`sync_deck_pair`) ; le follower reste choisi uniquement si sa case sync est active. Validé par tests unitaires, à vérifier matériellement (MT-P2-03).
 - [x] **Brake/Start configurable** : rampe de vitesse dans le worker (`RateRamp`), sliders UI 50–2 000 ms, bouton Stop avec freinage et retrait du consumer après freinage ; validé par tests unitaires, à écouter sur matériel réel (MT-P2-04).
-- [ ] **Scratch** : historique arrière seulement (offset positif saturé), reprise avec seek
-  dont le ring du décodeur n'est pas vidé (anciens échantillons brièvement audibles).
-- [ ] **Seek décodeur** : le ring source n'est pas vidé après `format.seek` ; un flush
-  propre ou un marqueur de génération serait nécessaire.
+- [ ] **Scratch** : historique arrière seulement (offset positif saturé) ; la reprise
+  passe par un seek fiabilisé (ring source vidé), mais le ring de sortie du worker peut
+  encore contenir jusqu'à ~85 ms d'anciens échantillons.
+- [x] **Seek décodeur** : handshake générationnel entre `PlaybackControl`, décodeur et
+  worker (ack du décodeur, vidage du ring source, ack de drain, remise à zéro du stretch
+  et de l'historique) ; clic waveform et tête de lecture suivant la position. Validé par
+  tests unitaires et test d'intégration WAV 440/880, à vérifier matériellement (MT-P2-02).
 - [x] **Analyse / beatgrid** : premier temps automatique (`first_beat_seconds`), `BeatGrid` éditable (décalage, BPM, ancres multiples, suppression) et tap tempo (`bpm_from_taps`) ; phase de sync UI calculée via `BeatGrid::phase_at`. Validé par tests unitaires, alignement sur corpus réel non vérifié.
 - [ ] **Pads** : 8 hot cues, loops auto 1/32→32, loop manuel In/Out, Loop Roll, Beat Jump
   ±1/2/4/8/16, Slip (Flux), Slicer 8 tranches — non implémentés.
