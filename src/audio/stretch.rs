@@ -276,6 +276,11 @@ fn run(
         position = position.saturating_add(input_frames as u64);
         control.publish_position(position);
         control.publish_rate(rate);
+        if let Some((loop_start, loop_end)) = control.loop_range() {
+            if position >= loop_end {
+                control.request_seek(loop_start);
+            }
+        }
     }
 }
 

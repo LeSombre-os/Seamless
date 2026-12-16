@@ -22,6 +22,14 @@ use crate::ui::waveform;
 
 const DECODE_RING_SAMPLES: usize = 96_000;
 
+fn loop_beats_label(beats: f32) -> String {
+    if beats >= 1.0 {
+        format!("{} temps", beats.round() as i32)
+    } else {
+        format!("1/{}", (1.0 / beats).round() as i32)
+    }
+}
+
 enum DeckAction {
     Load(usize, PathBuf),
     Play(usize),
@@ -55,6 +63,9 @@ struct DeckUi {
     cues: HotCueBank,
     cue_edit_slot: usize,
     beat_jump_beats: i32,
+    loop_in: Option<f64>,
+    loop_out: Option<f64>,
+    loop_beats: f32,
     eq_db: [f32; 3],
     filter_knob: f32,
     resonance: f32,
@@ -80,6 +91,9 @@ impl DeckUi {
             cues: HotCueBank::new(),
             cue_edit_slot: 0,
             beat_jump_beats: 4,
+            loop_in: None,
+            loop_out: None,
+            loop_beats: 4.0,
             eq_db: [0.0; 3],
             filter_knob: 0.0,
             resonance: 0.0,
@@ -195,6 +209,9 @@ impl SeamlessApp {
             deck.sync = false;
             deck.cues = HotCueBank::new();
             deck.cue_edit_slot = 0;
+            deck.loop_in = None;
+            deck.loop_out = None;
+            deck.control.clear_loop();
             deck.error = None;
         }
         for controller in &mut self.sync_controllers {
@@ -247,6 +264,9 @@ impl SeamlessApp {
             self.decks[index].tap_times.clear();
             self.decks[index].cues = HotCueBank::new();
             self.decks[index].cue_edit_slot = 0;
+            self.decks[index].loop_in = None;
+            self.decks[index].loop_out = None;
+            self.decks[index].control.clear_loop();
         }
         self.decks[index].error = None;
         self.decks[index].control.set_braking(false);
@@ -720,6 +740,72 @@ impl SeamlessApp {
                     }
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label("Loop");
+                if ui.button("In").clicked() {
+                    deck.loop_in = Some(current_seconds);
+                    if deck.loop_out.is_some_and(|out| out <= current_seconds) {
+                        deck.loop_out = None;
+                    }
+                }
+                if ui.button("Out").clicked() {
+                    if let Some(start) = deck.loop_in {
+                        if current_seconds > start {
+                            let start_frames = (start * sample_rate as f64) as u64;
+                            let end_frames = (current_seconds * sample_rate as f64) as u64;
+                            if deck.control.set_loop(start_frames, end_frames) {
+                                deck.loop_out = Some(current_seconds);
+                            }
+                        }
+                    }
+                }
+                egui::ComboBox::from_id_salt(("loop-beats", index))
+                    .selected_text(loop_beats_label(deck.loop_beats))
+                    .show_ui(ui, |ui| {
+                        for beats in [
+                            1.0 / 32.0,
+                            1.0 / 16.0,
+                            1.0 / 8.0,
+                            1.0 / 4.0,
+                            0.5,
+                            1.0,
+                            2.0,
+                            4.0,
+                            8.0,
+                            16.0,
+                            32.0,
+                        ] {
+                            ui.selectable_value(
+                                &mut deck.loop_beats,
+                                beats,
+                                loop_beats_label(beats),
+                            );
+                        }
+                    });
+                if ui.button("Auto").clicked() {
+                    if let Some(bpm) = bpm {
+                        let beat_seconds = 60.0 / bpm as f64;
+                        let end =
+                            (current_seconds + deck.loop_beats as f64 * beat_seconds).min(duration);
+                        if end > current_seconds {
+                            let start_frames = (current_seconds * sample_rate as f64) as u64;
+                            let end_frames = (end * sample_rate as f64) as u64;
+                            if deck.control.set_loop(start_frames, end_frames) {
+                                deck.loop_in = Some(current_seconds);
+                                deck.loop_out = Some(end);
+                            }
+                        }
+                    }
+                }
+                if ui.button("Loop off").clicked() {
+                    deck.control.clear_loop();
+                    deck.loop_in = None;
+                    deck.loop_out = None;
+                }
+                if let (Some(start), Some(end)) = (deck.loop_in, deck.loop_out) {
+                    ui.label(format!("{start:.2}–{end:.2} s"));
+                }
+            });
         }
 
         if ui

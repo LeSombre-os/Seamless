@@ -220,6 +220,45 @@ fn seek_is_handshaked_between_decoder_and_worker() {
 }
 
 #[test]
+fn loop_wraps_work_to_loop_start() {
+    let path =
+        std::env::temp_dir().join(format!("seamless-loop-worker-{}.wav", std::process::id()));
+    write_two_tone(&path, 48_000);
+    let control = Arc::new(PlaybackControl::new());
+    control.set_seek_handshake(true);
+    let mut decoder =
+        spawn_decoder_controlled(&path, 48_000, 9_600, Some(Arc::clone(&control))).expect("spawn");
+    let source = decoder.take_consumer().expect("consumer");
+    let (mut output, worker) =
+        seamless::audio::stretch::spawn(source, 48_000, Arc::clone(&control)).expect("worker");
+    assert!(control.set_loop(0, 24_000));
+    let mut samples = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while samples.len() < 64_000 * 2 && Instant::now() < deadline {
+        while let Ok(sample) = output.pop() {
+            samples.push(sample);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    worker.stop();
+    decoder.stop();
+    let mono: Vec<f32> = samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .skip(24_000)
+        .map(|frame| frame[0])
+        .collect();
+    assert!(mono.len() >= 32_768, "pas assez d'échantillons bouclés");
+    let frequency = dominant_frequency(&mono, 48_000);
+    assert!(
+        (frequency - 440.0).abs() < 3.0,
+        "fréquence après boucle = {frequency} Hz"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn analyzes_a_file_in_streaming_mode() {
     let path = std::env::temp_dir().join(format!("seamless-analyze-{}.wav", std::process::id()));
     write_wav(&path, 2, 48_000, 48_000 * 12, Some(120.0));

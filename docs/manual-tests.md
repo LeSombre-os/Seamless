@@ -374,7 +374,7 @@ La Phase 1 est validée lorsque :
 
 ## Phase 2 — scénarios manuels (non validés)
 
-**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch, le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo), le sync tempo + phase approché, les hot cues (en mémoire) et le Beat Jump sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Les hot cues ne sont pas encore persistés en base ; loops, Loop Roll, Slip et Slicer restent à implémenter.
+**Statut : partiels.** Le time-stretch/Key Lock, le pitch ±12, le scratch, le brake/start, la beatgrid éditable (premier temps, BPM, ancres, tap tempo), le sync tempo + phase approché, les hot cues (en mémoire), le Beat Jump et les loops (manuelle In/Out et longueur 1/32→32 temps) sont implémentés côté code ; les critères ci-dessous ne sont pas validés matériellement. Les hot cues ne sont pas encore persistés en base ; Loop Roll, Slip et Slicer restent à implémenter.
 
 ### MT-P2-01 — Key Lock et pitch
 
@@ -439,9 +439,19 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : 8 hot cues colorés par deck, nommables et effaçables ; seek de hot cue et Beat Jump fiables via le handshake décodeur/worker (le ring de sortie peut rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté matériellement ; tests unitaires `HotCueBank` et `beat_jump_target` verts. Les hot cues ne sont pas persistés entre deux redémarrages (Phase 3 SQLite).**
 
-### MT-P2-07 - Loops, Loop Roll, Slip et Slicer (à venir)
+### MT-P2-07 - Loops manuel et longueur 1/32→32 temps
 
-**Statut : non implémenté.** Loops auto 1/32→32, loop manuel In/Out, Loop Roll, Slip (Flux) et Slicer 8 tranches restent à réaliser en Phase 2.
+**Prérequis** : piste chargée et analysée (BPM et durée disponibles).
+
+1. Pendant la lecture, cliquer sur « In » puis sur « Out » pour définir une boucle manuelle ; vérifier que la lecture revient au point In à chaque fin de boucle et que « Loop off » rend la lecture normale.
+2. Choisir une longueur de 1/32, 1/4, 1, 4 puis 32 temps, cliquer sur « Auto » et vérifier que la boucle couvre la longueur choisie à partir de la position courante.
+3. Vérifier visuellement et à l'oreille la transition au point de boucle (le wrap passe par un seek décodeur/worker et réinitialise le time-stretch, un léger raccord est possible).
+
+**Résultat attendu** : boucle active maintenue sur la plage In/Out ou sur la longueur choisie, sortie propre avec « Loop off », position de boucle visible. **Statut : non exécuté matériellement ; tests unitaires `loop_range` et test d'intégration WAV 440/880 `loop_wraps_work_to_loop_start` verts. Le wrap est vérifié par blocs (surplus possible ≤ 512 trames source) et le ring de sortie peut rejouer ~85 ms d'anciens échantillons au raccord.**
+
+### MT-P2-08 - Loop Roll, Slip et Slicer (à venir)
+
+**Statut : non implémenté.** Loop Roll, Slip (Flux) et Slicer 8 tranches restent à réaliser en Phase 2.
 
 ## À compléter aux phases suivantes
 
@@ -450,7 +460,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase | Scénarios à ajouter |
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
-| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-06 ci-dessus ; loops, loop roll, slip et slicer à documenter en MT-P2-07 |
+| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-07 ci-dessus ; Loop Roll, slip et slicer à documenter en MT-P2-08 |
 | Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |

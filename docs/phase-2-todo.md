@@ -39,7 +39,8 @@
   tests unitaires et test d'intégration WAV 440/880, à vérifier matériellement (MT-P2-02).
 - [x] **Analyse / beatgrid** : premier temps automatique (`first_beat_seconds`), `BeatGrid` éditable (décalage, BPM, ancres multiples, suppression) et tap tempo (`bpm_from_taps`) ; phase de sync UI calculée via `BeatGrid::phase_at`. Validé par tests unitaires, alignement sur corpus réel non vérifié.
 - [x] **Hot cues et Beat Jump** : `HotCueBank` (8 pads colorés par deck, nommables, effaçables) et `beat_jump_target` (±1/2/4/8/16 temps, borné à la durée) ; UI pads par deck, seek via `PlaybackControl`. Validé par tests unitaires, à vérifier matériellement (MT-P2-06) ; persistance des hot cues en DB à faire en Phase 3 (non persisté actuellement).
-- [ ] **Performance pads restants** : loops auto 1/32→32, loop manuel In/Out, Loop Roll, Slip (Flux), Slicer 8 tranches - non implémentés.
+- [x] **Loops manuel et longueur** : `PlaybackControl` porte une plage `[start, end[` (`set_loop`, `clear_loop`, `loop_range`) ; UI boutons « In », « Out », « Auto » (longueur 1/32 à 32 temps selon BPM) et « Loop off » ; le worker déclenche un seek au début de boucle quand la position dépasse la fin. Validé par tests unitaires et test d'intégration WAV 440/880, non validé matériellement (MT-P2-07) ; le wrap réinitialise le stretch et peut produire un léger raccord.
+- [ ] **Performance pads restants** : Loop Roll, Slip (Flux), Slicer 8 tranches - non implémentés.
 - [ ] **`EngineCommand::SetTrackInfo/SetSync`** et master côté moteur — non implémentés
   (sync géré dans l'UI pour l'instant).
 - [ ] **Allocation dans le callback** : étendre le test `no_alloc` au chemin avec deck

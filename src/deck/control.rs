@@ -29,6 +29,9 @@ pub struct PlaybackControl {
     braking: AtomicBool,
     brake_ms: AtomicU32,
     start_ms: AtomicU32,
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
+    loop_active: AtomicBool,
 }
 
 impl Default for PlaybackControl {
@@ -60,6 +63,9 @@ impl PlaybackControl {
             braking: AtomicBool::new(false),
             brake_ms: AtomicU32::new(250),
             start_ms: AtomicU32::new(50),
+            loop_start: AtomicU64::new(0),
+            loop_end: AtomicU64::new(0),
+            loop_active: AtomicBool::new(false),
         }
     }
 
@@ -267,6 +273,34 @@ impl PlaybackControl {
     pub fn start_ms(&self) -> u32 {
         self.start_ms.load(Ordering::Relaxed)
     }
+
+    /// Active une boucle sur `[start_frames, end_frames[` ; refuse une plage vide.
+    pub fn set_loop(&self, start_frames: u64, end_frames: u64) -> bool {
+        if start_frames >= end_frames {
+            self.clear_loop();
+            return false;
+        }
+        self.loop_active.store(false, Ordering::Release);
+        self.loop_start.store(start_frames, Ordering::Relaxed);
+        self.loop_end.store(end_frames, Ordering::Relaxed);
+        self.loop_active.store(true, Ordering::Release);
+        true
+    }
+
+    /// Désactive la boucle courante.
+    pub fn clear_loop(&self) {
+        self.loop_active.store(false, Ordering::Release);
+    }
+
+    /// Plage de boucle active en trames, si elle est valide.
+    pub fn loop_range(&self) -> Option<(u64, u64)> {
+        if !self.loop_active.load(Ordering::Acquire) {
+            return None;
+        }
+        let start = self.loop_start.load(Ordering::Relaxed);
+        let end = self.loop_end.load(Ordering::Relaxed);
+        (start < end).then_some((start, end))
+    }
 }
 
 #[cfg(test)]
@@ -303,6 +337,18 @@ mod tests {
         control.request_seek(4_800);
         assert_eq!(control.take_seek_request(), Some(4_800));
         assert_eq!(control.take_seek_request(), None);
+    }
+
+    #[test]
+    fn loop_range_is_set_and_cleared() {
+        let control = PlaybackControl::new();
+        assert_eq!(control.loop_range(), None);
+        assert!(!control.set_loop(100, 100));
+        assert!(!control.set_loop(200, 100));
+        assert!(control.set_loop(100, 200));
+        assert_eq!(control.loop_range(), Some((100, 200)));
+        control.clear_loop();
+        assert_eq!(control.loop_range(), None);
     }
 
     #[test]
