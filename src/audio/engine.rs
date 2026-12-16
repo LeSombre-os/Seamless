@@ -39,6 +39,13 @@ pub enum EngineCommand {
     Pause(usize),
     /// Arrête une platine.
     Stop(usize),
+    /// Freine puis arrête une platine après `frames` trames de sortie.
+    Brake {
+        /// Index de la platine.
+        deck: usize,
+        /// Durée du freinage en trames de sortie.
+        frames: usize,
+    },
     /// Demande un seek (placeholder Phase 1).
     Seek(usize, f64),
 }
@@ -345,6 +352,16 @@ impl EngineHandle {
             .map_err(|_| CommandError)
     }
 
+    /// Freine une platine puis l'arrête après `frames` trames de sortie.
+    pub fn brake(&mut self, deck: usize, frames: usize) -> Result<(), CommandError> {
+        self.commands
+            .push(EngineCommand::Brake {
+                deck: deck.min(1),
+                frames,
+            })
+            .map_err(|_| CommandError)
+    }
+
     /// Demande un seek (placeholder Phase 1).
     pub fn seek(&mut self, deck: usize, seconds: f64) -> Result<(), CommandError> {
         self.commands
@@ -434,6 +451,9 @@ impl Engine {
                         self.retire_consumer(old);
                     }
                 }
+                EngineCommand::Brake { deck, frames } => {
+                    self.decks[deck.min(1)].brake(frames);
+                }
                 EngineCommand::Seek(deck, seconds) => self.decks[deck.min(1)].seek(seconds),
             }
         }
@@ -521,6 +541,11 @@ impl Engine {
         store_f32(&self.shared.limiter_gain, self.limiter.current_gain());
         for deck in 0..2 {
             self.shared.deck_underruns[deck].store(self.decks[deck].underruns(), Ordering::Relaxed);
+            if self.decks[deck].state() == crate::deck::PlaybackState::Stopped {
+                if let Some(consumer) = self.decks[deck].take_consumer() {
+                    self.retire_consumer(consumer);
+                }
+            }
         }
     }
 }
@@ -644,6 +669,19 @@ mod tests {
         handle.stop(0).expect("stop");
         engine.drain_commands();
         assert_eq!(engine.decks[0].state(), crate::deck::PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn brake_stops_deck_and_retires_consumer() {
+        let (mut engine, mut handle) = engine_with_tone(48_000.0, 0.25);
+        handle.set_crossfader(0.0);
+        handle.brake(0, 256).expect("brake");
+        let mut master = vec![0.0; 256 * 2];
+        let mut cue = vec![0.0; 256 * 2];
+        engine.render(&mut master, &mut cue);
+        assert_eq!(engine.decks[0].state(), crate::deck::PlaybackState::Stopped);
+        assert!(engine.decks[0].take_consumer().is_none());
+        assert!(master.iter().any(|sample| sample.abs() > 0.01));
     }
 
     #[test]

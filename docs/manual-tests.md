@@ -405,9 +405,20 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté ; le calcul utilise la position source du worker et ne compense pas la latence audible. La simulation PI passe le seuil, pas la mesure audio.**
 
-### MT-P2-04 — Brake/start, pads et beatgrid
+### MT-P2-04 - Brake/start configurable
 
-**Statut : non implémenté.** Brake/start configurable, 8 hot cues persistés, loops 1/32→32, Loop Roll, Beat Jump, Slip, Slicer et beatgrid avancée restent à réaliser en Phase 2.
+**Prérequis** : piste chargée et lecture active. **Note** : les durées sont réglables par deck via les sliders « Brake (ms) » et « Start (ms) » (50 à 2 000 ms).
+
+1. Régler le brake à 250 ms puis à 1 000 ms, cliquer sur Stop pendant la lecture.
+2. Vérifier que la vitesse décroît progressivement jusqu'à l'arrêt, sans clic ni coupure brutale.
+3. Recharger la piste et régler le start à 50 ms puis à 1 000 ms, lancer la lecture.
+4. Vérifier la montée en vitesse progressive et comparable pour les deux réglages.
+
+**Résultat attendu** : freinage et démarrage progressifs sur la durée configurée, sans clic ; le deck s'arrête et le consumer est retiré après le freinage. **Statut : non exécuté ; rampe testée unitairement (tests `rate_ramp_starts_and_brakes_in_configured_time` et `brake_stops_after_configured_frames`).**
+
+### MT-P2-05 - Pads et beatgrid avancée (à venir)
+
+**Statut : non implémenté.** 8 hot cues persistés, loops 1/32→32, Loop Roll, Beat Jump, Slip, Slicer et beatgrid avancée (décalage, espacement, ancres multiples, tap tempo) restent à réaliser en Phase 2.
 
 ## À compléter aux phases suivantes
 
@@ -416,7 +427,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase | Scénarios à ajouter |
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
-| Phase 2 — Précision et performance | MT-P2-01 à MT-P2-03 ci-dessus ; pads, loops, beat jump et beatgrid avancée restent à documenter |
+| Phase 2 - Précision et performance | MT-P2-01 à MT-P2-04 ci-dessus ; pads, loops, beat jump, beatgrid avancée à documenter en MT-P2-05 |
 | Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |

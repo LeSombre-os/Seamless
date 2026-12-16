@@ -18,6 +18,9 @@ pub struct PlaybackControl {
     scratch_offset: AtomicI64,
     seek_request: AtomicU64,
     position_frames: AtomicU64,
+    braking: AtomicBool,
+    brake_ms: AtomicU32,
+    start_ms: AtomicU32,
 }
 
 impl Default for PlaybackControl {
@@ -38,6 +41,9 @@ impl PlaybackControl {
             scratch_offset: AtomicI64::new(0),
             seek_request: AtomicU64::new(NO_SEEK),
             position_frames: AtomicU64::new(0),
+            braking: AtomicBool::new(false),
+            brake_ms: AtomicU32::new(250),
+            start_ms: AtomicU32::new(50),
         }
     }
 
@@ -138,6 +144,38 @@ impl PlaybackControl {
     pub fn position_frames(&self) -> u64 {
         self.position_frames.load(Ordering::Relaxed)
     }
+
+    /// Active ou coupe le freinage (vitesse ramenée à zéro).
+    pub fn set_braking(&self, enabled: bool) {
+        self.braking.store(enabled, Ordering::Relaxed);
+    }
+
+    /// État du freinage.
+    pub fn braking(&self) -> bool {
+        self.braking.load(Ordering::Relaxed)
+    }
+
+    /// Règle la durée du brake, bornée entre 50 et 2 000 ms.
+    pub fn set_brake_ms(&self, milliseconds: u32) {
+        self.brake_ms
+            .store(milliseconds.clamp(50, 2_000), Ordering::Relaxed);
+    }
+
+    /// Durée du brake en millisecondes.
+    pub fn brake_ms(&self) -> u32 {
+        self.brake_ms.load(Ordering::Relaxed)
+    }
+
+    /// Règle la durée de la rampe de démarrage, bornée entre 50 et 2 000 ms.
+    pub fn set_start_ms(&self, milliseconds: u32) {
+        self.start_ms
+            .store(milliseconds.clamp(50, 2_000), Ordering::Relaxed);
+    }
+
+    /// Durée de la rampe de démarrage en millisecondes.
+    pub fn start_ms(&self) -> u32 {
+        self.start_ms.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +237,25 @@ mod tests {
         assert_eq!(control.scratch_offset(), MAX_SCRATCH_OFFSET);
         control.set_scratch_offset(i64::MIN);
         assert_eq!(control.scratch_offset(), -MAX_SCRATCH_OFFSET);
+    }
+
+    #[test]
+    fn brake_and_start_are_bounded_and_visible() {
+        let control = PlaybackControl::new();
+        assert_eq!(control.brake_ms(), 250);
+        assert_eq!(control.start_ms(), 50);
+        assert!(!control.braking());
+        control.set_brake_ms(10);
+        assert_eq!(control.brake_ms(), 50);
+        control.set_brake_ms(5_000);
+        assert_eq!(control.brake_ms(), 2_000);
+        control.set_start_ms(10);
+        assert_eq!(control.start_ms(), 50);
+        control.set_start_ms(5_000);
+        assert_eq!(control.start_ms(), 2_000);
+        control.set_braking(true);
+        assert!(control.braking());
+        control.set_braking(false);
+        assert!(!control.braking());
     }
 }

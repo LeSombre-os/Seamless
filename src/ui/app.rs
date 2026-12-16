@@ -45,6 +45,8 @@ struct DeckUi {
     pitch: f32,
     key_lock: bool,
     sync: bool,
+    brake_ms: u32,
+    start_ms: u32,
     eq_db: [f32; 3],
     filter_knob: f32,
     resonance: f32,
@@ -63,6 +65,8 @@ impl DeckUi {
             pitch: 0.0,
             key_lock: true,
             sync: false,
+            brake_ms: 250,
+            start_ms: 50,
             eq_db: [0.0; 3],
             filter_knob: 0.0,
             resonance: 0.0,
@@ -149,6 +153,8 @@ impl SeamlessApp {
         for deck in &mut self.decks {
             deck.stop();
             deck.control = Arc::new(PlaybackControl::new());
+            deck.control.set_brake_ms(deck.brake_ms);
+            deck.control.set_start_ms(deck.start_ms);
             deck.path = None;
             deck.analysis = None;
             deck.analysis_generation = self.analysis_generation;
@@ -204,6 +210,7 @@ impl SeamlessApp {
             self.decks[index].analysis = None;
         }
         self.decks[index].error = None;
+        self.decks[index].control.set_braking(false);
         let control = Arc::clone(&self.decks[index].control);
         match spawn_decoder_controlled(
             &path,
@@ -326,18 +333,28 @@ impl SeamlessApp {
             }
             match action {
                 DeckAction::Load(index, path) => self.load_deck(index, path),
-                DeckAction::Play(index) => match self.engine.play(index) {
-                    Ok(()) => self.status = format!("Deck {} : lecture", deck_name(index)),
-                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
-                },
+                DeckAction::Play(index) => {
+                    self.decks[index].control.set_braking(false);
+                    match self.engine.play(index) {
+                        Ok(()) => self.status = format!("Deck {} : lecture", deck_name(index)),
+                        Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
+                    }
+                }
                 DeckAction::Pause(index) => match self.engine.pause(index) {
                     Ok(()) => self.status = format!("Deck {} : pause", deck_name(index)),
                     Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
                 },
-                DeckAction::Stop(index) => match self.engine.stop(index) {
-                    Ok(()) => self.status = format!("Deck {} : arrêt", deck_name(index)),
-                    Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
-                },
+                DeckAction::Stop(index) => {
+                    self.decks[index].control.set_braking(true);
+                    let frames =
+                        self.decks[index].brake_ms as usize * self.sample_rate as usize / 1_000;
+                    match self.engine.brake(index, frames) {
+                        Ok(()) => {
+                            self.status = format!("Deck {} : freinage", deck_name(index));
+                        }
+                        Err(error) => self.status = format!("Deck {} : {error}", deck_name(index)),
+                    }
+                }
                 DeckAction::Cue(index) => {
                     if let Some(path) = self.decks[index].path.clone() {
                         self.load_deck(index, path);
@@ -488,6 +505,20 @@ impl SeamlessApp {
             deck.control.set_sync_correction(0.0);
             deck.control.set_pitch_semitones(deck.pitch);
         }
+        ui.horizontal(|ui| {
+            if ui
+                .add(egui::Slider::new(&mut deck.brake_ms, 50..=2_000).text("Brake (ms)"))
+                .changed()
+            {
+                deck.control.set_brake_ms(deck.brake_ms);
+            }
+            if ui
+                .add(egui::Slider::new(&mut deck.start_ms, 50..=2_000).text("Start (ms)"))
+                .changed()
+            {
+                deck.control.set_start_ms(deck.start_ms);
+            }
+        });
 
         let bands = [EqBand::Low, EqBand::Mid, EqBand::High];
         for (band_index, band) in bands.into_iter().enumerate() {

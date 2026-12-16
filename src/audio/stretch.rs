@@ -15,9 +15,81 @@ use super::scratch::ScratchHistory;
 
 const OUTPUT_FRAMES: usize = 512;
 const MAX_INPUT_FRAMES: usize = 1_024;
-const OUTPUT_RING_SAMPLES: usize = 32_768;
+const OUTPUT_RING_SAMPLES: usize = 8_192;
 const FADE_FRAMES: usize = 240;
 const SCRATCH_HISTORY_SECONDS: usize = 3;
+
+/// Rampe de vitesse pour le démarrage et le freinage.
+#[derive(Debug)]
+struct RateRamp {
+    speed: f32,
+    started: bool,
+    braking: bool,
+    start_total: usize,
+    start_remaining: usize,
+    brake_remaining: usize,
+    brake_step: f32,
+}
+
+impl RateRamp {
+    fn new() -> Self {
+        Self {
+            speed: 0.0,
+            started: false,
+            braking: false,
+            start_total: 1,
+            start_remaining: 0,
+            brake_remaining: 0,
+            brake_step: 0.0,
+        }
+    }
+
+    fn update(
+        &mut self,
+        target: f32,
+        start_ms: u32,
+        brake_ms: u32,
+        braking: bool,
+        frames: usize,
+        sample_rate: u32,
+    ) -> f32 {
+        let frames_for = |milliseconds: u32| {
+            ((milliseconds.max(1) as u64 * sample_rate.max(1) as u64) / 1_000).max(1) as usize
+        };
+        if !self.started {
+            self.started = true;
+            self.start_total = frames_for(start_ms);
+            self.start_remaining = self.start_total;
+        }
+        if braking != self.braking {
+            self.braking = braking;
+            if braking {
+                self.brake_remaining = frames_for(brake_ms);
+                self.brake_step = self.speed / self.brake_remaining as f32;
+            } else {
+                self.start_total = frames_for(start_ms);
+                self.start_remaining = self.start_total;
+            }
+        }
+        if self.braking {
+            if self.brake_remaining > 0 {
+                let used = frames.min(self.brake_remaining);
+                self.speed = (self.speed - self.brake_step * used as f32).max(0.0);
+                self.brake_remaining -= used;
+            } else {
+                self.speed = 0.0;
+            }
+        } else if self.start_remaining > 0 {
+            let used = frames.min(self.start_remaining);
+            let step = target / self.start_total as f32;
+            self.speed = (self.speed + step * used as f32).min(target);
+            self.start_remaining -= used;
+        } else {
+            self.speed = target;
+        }
+        self.speed
+    }
+}
 
 /// Erreur de démarrage du worker de stretch.
 #[derive(Debug)]
@@ -104,6 +176,7 @@ fn run(
     let mut scratching = false;
     let mut scratch_fade = 0_usize;
     let mut resume_fade = FADE_FRAMES;
+    let mut ramp = RateRamp::new();
     while !stop.load(Ordering::Relaxed) && !output.is_abandoned() {
         if control.scratch() {
             if !scratching {
@@ -133,7 +206,25 @@ fn run(
             stretch.reset();
             resume_fade = 0;
         }
-        let rate = control.target_rate().clamp(0.5, 2.0);
+        let target_rate = control.target_rate().clamp(0.5, 2.0);
+        let speed = ramp.update(
+            target_rate,
+            control.start_ms(),
+            control.brake_ms(),
+            control.braking(),
+            OUTPUT_FRAMES,
+            sample_rate,
+        );
+        if speed < 0.02 {
+            block.fill(0.0);
+            last_output = [0.0, 0.0];
+            if !write_frames(&mut output, &block, stop) {
+                break;
+            }
+            control.publish_rate(0.0);
+            continue;
+        }
+        let rate = speed;
         let input_frames = ((OUTPUT_FRAMES as f32 * rate) as usize).clamp(64, MAX_INPUT_FRAMES);
         let transpose = if control.key_lock() { 1.0 } else { rate };
         stretch.set_transpose_factor(transpose, None);
@@ -282,6 +373,29 @@ mod tests {
             }
         }
         collected
+    }
+
+    #[test]
+    fn rate_ramp_starts_and_brakes_in_configured_time() {
+        let mut ramp = RateRamp::new();
+        let mut speed = 0.0;
+        for _ in 0..5 {
+            speed = ramp.update(1.0, 50, 250, false, 480, 48_000);
+        }
+        assert!((speed - 1.0).abs() < 1e-5, "vitesse après start = {speed}");
+        let mut elapsed = 0;
+        loop {
+            speed = ramp.update(1.0, 50, 250, true, 480, 48_000);
+            elapsed += 480;
+            if speed <= 0.0 || elapsed > 12_000 {
+                break;
+            }
+        }
+        assert!(speed <= 0.0, "vitesse après brake = {speed}");
+        assert!(
+            (elapsed as i64 - 12_000).abs() <= 480,
+            "durée de brake = {elapsed}"
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub struct Deck {
     pitch_percent: f32,
     loop_enabled: bool,
     seek_seconds: f64,
+    brake_frames: usize,
 }
 
 impl Default for Deck {
@@ -48,6 +49,7 @@ impl Deck {
             pitch_percent: 0.0,
             loop_enabled: false,
             seek_seconds: 0.0,
+            brake_frames: 0,
         }
     }
 
@@ -56,6 +58,7 @@ impl Deck {
         self.consumer = Some(consumer);
         self.state = PlaybackState::Playing;
         self.underruns = 0;
+        self.brake_frames = 0;
     }
 
     /// Remplace la source et retourne l'ancienne sans la détruire dans le callback.
@@ -63,6 +66,7 @@ impl Deck {
     pub(crate) fn replace_consumer(&mut self, consumer: Consumer<f32>) -> Option<Consumer<f32>> {
         self.state = PlaybackState::Playing;
         self.underruns = 0;
+        self.brake_frames = 0;
         self.consumer.replace(consumer)
     }
 
@@ -70,6 +74,7 @@ impl Deck {
     #[cfg(feature = "audio")]
     pub(crate) fn take_consumer(&mut self) -> Option<Consumer<f32>> {
         self.state = PlaybackState::Stopped;
+        self.brake_frames = 0;
         self.consumer.take()
     }
 
@@ -77,6 +82,17 @@ impl Deck {
     pub fn play(&mut self) {
         if self.consumer.is_some() {
             self.state = PlaybackState::Playing;
+            self.brake_frames = 0;
+        }
+    }
+
+    /// Lance un freinage sur `frames` trames de sortie, puis arrête la platine.
+    pub fn brake(&mut self, frames: usize) {
+        if self.state == PlaybackState::Playing && frames > 0 {
+            self.brake_frames = frames;
+        } else {
+            self.state = PlaybackState::Stopped;
+            self.brake_frames = 0;
         }
     }
 
@@ -91,6 +107,7 @@ impl Deck {
     pub fn stop(&mut self) {
         self.state = PlaybackState::Stopped;
         self.consumer = None;
+        self.brake_frames = 0;
     }
 
     /// État courant.
@@ -160,7 +177,13 @@ impl Deck {
         let Some(consumer) = self.consumer.as_mut() else {
             return;
         };
-        for frame in output.as_chunks_mut::<2>().0 {
+        let frames = output.as_chunks_mut::<2>().0.len();
+        let playable = if self.brake_frames > 0 {
+            frames.min(self.brake_frames)
+        } else {
+            frames
+        };
+        for frame in output.as_chunks_mut::<2>().0[..playable].iter_mut() {
             if consumer.slots() < 2 {
                 self.underruns = self.underruns.saturating_add(1);
                 break;
@@ -169,6 +192,12 @@ impl Deck {
             let right = consumer.pop().unwrap_or(0.0);
             frame[0] = left * self.volume;
             frame[1] = right * self.volume;
+        }
+        if self.brake_frames > 0 {
+            self.brake_frames = self.brake_frames.saturating_sub(playable);
+            if self.brake_frames == 0 {
+                self.state = PlaybackState::Stopped;
+            }
         }
     }
 }
@@ -236,5 +265,16 @@ mod tests {
         let mut output = [0.0_f32; 2];
         deck.render(&mut output);
         assert_eq!(output, [0.5, -0.5]);
+    }
+
+    #[test]
+    fn brake_stops_after_configured_frames() {
+        let mut deck = deck_with_frames(&[(0.5, -0.5), (0.25, -0.25), (0.1, -0.1), (0.2, -0.2)]);
+        deck.brake(2);
+        let mut output = [1.0_f32; 6];
+        deck.render(&mut output);
+        assert_eq!(deck.state(), PlaybackState::Stopped);
+        assert_eq!(output, [0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
+        assert_eq!(deck.buffered_samples(), 4);
     }
 }
