@@ -1,6 +1,7 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-16, après le commit `fa1ccd4` et la persistance des hot cues (voir CI du dépôt pour le dernier commit).
+> État au 2026-12-16, après les commits `9767ecf` à `4966728` et le lot en cours
+> tests d'acceptation / pré-roll de seek / correctif Miri (voir CI du dépôt pour le dernier commit).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
 > être coché sans preuve.
@@ -27,15 +28,18 @@
 
 - [x] **Ring de sortie du stretch** : réduit de 32 768 à 8 192 échantillons (≈85 ms à 48 kHz) ; la marge anti-underrun réelle reste à mesurer (voir validations matérielles).
 - [ ] **Sync phase** : le calcul UI utilise `position_frames()` du worker (position source),
-  sans compensation de la latence audible (ring + Signalsmith). Le critère < 1 ms/60 s
-  n'est donc pas garanti ; mesurer et corriger la phase au niveau de la sortie.
+  sans compensation de la latence audible (ring + Signalsmith). La simulation PI sur 60 s
+  (128 vs 124,2 BPM) vérifie une dérive simulée < 1 ms, mais le critère < 1 ms/60 s n'est pas
+  mesuré en audio réel ; mesurer et corriger la phase au niveau de la sortie.
 - [x] **Master deck côté UI** : sélecteur « Master auto / Master A / Master B » dans la barre de mixage (`sync_deck_pair`) ; le follower reste choisi uniquement si sa case sync est active. Validé par tests unitaires, à vérifier matériellement (MT-P2-03).
 - [x] **Brake/Start configurable** : rampe de vitesse dans le worker (`RateRamp`), sliders UI 50–2 000 ms, bouton Stop avec freinage et retrait du consumer après freinage ; validé par tests unitaires, à écouter sur matériel réel (MT-P2-04).
-- [ ] **Scratch** : historique arrière seulement (offset positif saturé) ; UI limitée à un offset signé -3..+3 s et une case Scratch (pas de geste continu). La reprise passe par un seek fiabilisé (ring source vidé), mais le ring de sortie du worker peut encore contenir jusqu'à ~85 ms d'anciens échantillons. Le temps virtuel Slip est approximé par horloge UI (`dt × current_rate`) plutôt que par les trames réellement rendues par le worker.
+- [ ] **Scratch** : historique arrière seulement (offset positif saturé) ; UI limitée à un offset signé -3..+3 s et une case Scratch (pas de geste continu). Le test synthétique de continuité et d'analyse spectrale (ratio HF < 0,01) est vert, mais l'analyse sur signal matériel reste à faire. La reprise passe par un seek fiabilisé (ring source vidé, pré-roll Signalsmith 0,15 s pour éviter le silence après reset), mais le ring de sortie du worker peut encore contenir jusqu'à ~85 ms d'anciens échantillons. Le temps virtuel Slip est approximé par horloge UI (`dt × current_rate`) plutôt que par les trames réellement rendues par le worker.
 - [x] **Seek décodeur** : handshake générationnel entre `PlaybackControl`, décodeur et
   worker (ack du décodeur, vidage du ring source, ack de drain, remise à zéro du stretch
-  et de l'historique) ; clic waveform et tête de lecture suivant la position. Validé par
-  tests unitaires et test d'intégration WAV 440/880, à vérifier matériellement (MT-P2-02).
+  et de l'historique) plus pré-roll STFT Signalsmith de 0,15 s en amont de la cible pour
+  éviter le silence après reset ; clic waveform et tête de lecture suivant la position.
+  Validé par tests unitaires et tests d'intégration WAV 440/880 (seek handshaké, wrap,
+  Loop Roll, Slip), à vérifier matériellement (MT-P2-02).
 - [x] **Analyse / beatgrid** : premier temps automatique (`first_beat_seconds`), `BeatGrid` éditable (décalage, BPM, ancres multiples, suppression) et tap tempo (`bpm_from_taps`) ; phase de sync UI calculée via `BeatGrid::phase_at`. Validé par tests unitaires, alignement sur corpus réel non vérifié.
 - [x] **Hot cues et Beat Jump** : `HotCueBank` (8 pads colorés par deck, nommables, effaçables) et `beat_jump_target` (±1/2/4/8/16 temps, borné à la durée) ; UI pads par deck, seek via `PlaybackControl`. Hot cues persistés par piste dans `seamless/hot_cues.tsv` (clé chemin canonique, échappement des champs, écriture atomique, préservation des autres pistes) via `load_hot_cues`/`save_hot_cues` ; validé par tests unitaires et test d'intégration, redémarrage réel à vérifier (MT-P2-06) ; migration SQLite en Phase 3.
 - [x] **Loops manuel et longueur** : `PlaybackControl` porte une plage `[start, end[` (`set_loop`, `clear_loop`, `loop_range`) ; UI boutons « In », « Out », « Auto » (longueur 1/32 à 32 temps selon BPM) et « Loop off » ; le worker déclenche un seek au début de boucle quand la position dépasse la fin. Validé par tests unitaires et test d'intégration WAV 440/880, non validé matériellement (MT-P2-07) ; le wrap réinitialise le stretch et peut produire un léger raccord.
@@ -46,8 +50,11 @@
   stretché branché.
 - [ ] **Revue `code-reviewer`** du commit `9767ecf` non faite ; plan
   `docs/superpowers/plans/2026-12-15-phase-2-time-stretch-sync.md` non coché.
-- [ ] **Tests manquants** : analyse spectrale du scratch, sync deux decks simulés avec
-  latence, validation multi-redémarrage des hot cues, persistance réelle de la beatgrid (Phase 3 SQLite).
+- [ ] **Tests manquants** : sync deux decks simulés avec latence, validation
+  multi-redémarrage des hot cues, persistance réelle de la beatgrid (Phase 3 SQLite).
+  Les tests d'acceptation automatisés ajoutés (Key Lock ±20 % < 5 cents, PI 60 s < 1 ms,
+  scratch spectral synthétique, pré-roll seek, persistance TSV) sont couverts ; les tests
+  de persistance hot cues sont ignorés sous Miri (`cfg_attr(miri, ignore)`), à confirmer en CI.
 - [ ] **Build Signalsmith** : `libclang` et compilateur C++ requis (documenté dans
   `README.md`/`ADR-009`) ; vérifier que la CI Windows/macOS le fournit bien (la CI du
   commit `9767ecf` est verte, donc à conserver comme référence).

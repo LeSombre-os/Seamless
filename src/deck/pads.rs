@@ -347,6 +347,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
     fn hot_cues_roundtrip_and_preserve_other_tracks() {
         let dir = temp_dir("roundtrip");
         let store = dir.join("hot_cues.tsv");
@@ -378,6 +379,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
     fn missing_or_invalid_store_yields_empty_bank() {
         let dir = temp_dir("invalid");
         let store = dir.join("hot_cues.tsv");
@@ -390,6 +392,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "variables d'environnement non supportées par Miri")]
     fn default_store_path_lives_in_seamless_config_directory() {
         if let Some(path) = default_cue_store_path() {
             assert_eq!(

@@ -27,6 +27,7 @@ pub struct PlaybackControl {
     seek_ack_target: AtomicU64,
     seek_drain_ack: AtomicU64,
     seek_handshake: AtomicBool,
+    seek_preroll: AtomicU64,
     position_frames: AtomicU64,
     braking: AtomicBool,
     brake_ms: AtomicU32,
@@ -63,6 +64,7 @@ impl PlaybackControl {
             seek_ack_target: AtomicU64::new(0),
             seek_drain_ack: AtomicU64::new(0),
             seek_handshake: AtomicBool::new(false),
+            seek_preroll: AtomicU64::new(0),
             position_frames: AtomicU64::new(0),
             braking: AtomicBool::new(false),
             brake_ms: AtomicU32::new(250),
@@ -254,6 +256,16 @@ impl PlaybackControl {
     /// État du handshake de seek.
     pub fn seek_handshake(&self) -> bool {
         self.seek_handshake.load(Ordering::Acquire)
+    }
+
+    /// Règle le nombre de trames de pré-roll lues avant la cible de seek.
+    pub fn set_seek_preroll(&self, frames: u64) {
+        self.seek_preroll.store(frames, Ordering::Release);
+    }
+
+    /// Nombre de trames de pré-roll pour le seek.
+    pub fn seek_preroll(&self) -> u64 {
+        self.seek_preroll.load(Ordering::Acquire)
     }
 
     /// Publie la position de lecture en trames.

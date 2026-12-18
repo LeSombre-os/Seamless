@@ -384,7 +384,7 @@ La Phase 1 est validée lorsque :
 2. Couper Key Lock et refaire le geste.
 3. Comparer à l'oreille et, si possible, mesurer la fréquence d'un ton pur.
 
-**Résultat attendu** : avec Key Lock, le tempo change sans dérive tonale perceptible (cible < 5 cents sur ±20 %, non mesurée sur matériel) ; sans Key Lock, le pitch suit la vitesse ; aucun clic brutal. **Statut : non exécuté.**
+**Résultat attendu** : avec Key Lock, le tempo change sans dérive tonale perceptible (cible < 5 cents sur ±20 %, non mesurée sur matériel) ; sans Key Lock, le pitch suit la vitesse ; aucun clic brutal. **Statut : non exécuté matériellement ; test FFT synthétique 440 Hz à rates 0,8 et 1,2 (< 5 cents) vert.**
 
 ### MT-P2-02 - Scratch, Slip et reprise
 
@@ -394,7 +394,7 @@ La Phase 1 est validée lorsque :
 2. Vérifier l'absence de clic et la reprise de la lecture.
 3. Cliquer dans la waveform pour demander un seek ; vérifier que la tête de lecture et le son reprennent à la position visée.
 
-**Résultat attendu** : scratch fluide, pas de clic mesurable, reprise cohérente après seek (le ring source est vidé par handshake ; le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté ; tests automatisés de continuité et de seek décodeur+worker verts.**
+**Résultat attendu** : scratch fluide, pas de clic mesurable, reprise cohérente après seek (le ring source est vidé par handshake, le pré-roll STFT de 0,15 s évite le silence après reset ; le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons). **Statut : non exécuté matériellement ; tests automatisés de continuité, d'analyse spectrale synthétique (ratio HF < 0,01) et de seek décodeur+worker verts.**
 
 ### MT-P2-03 — Sync tempo + phase et master
 
@@ -405,7 +405,7 @@ La Phase 1 est validée lorsque :
 3. Changer le pitch du master et vérifier que le follower suit.
 4. Laisser jouer 60 s et relever l'écart de beat.
 
-**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté ; le calcul utilise la position source du worker et ne compense pas la latence audible. La simulation PI passe le seuil, pas la mesure audio.**
+**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté matériellement ; la simulation PI sur 60 s (128 vs 124,2 BPM) vérifie une dérive < 1 ms, mais le calcul réel utilise la position source du worker et ne compense pas la latence audible.**
 
 ### MT-P2-04 - Brake/start configurable
 

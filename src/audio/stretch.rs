@@ -145,6 +145,7 @@ pub fn spawn(
     sample_rate: u32,
     control: Arc<PlaybackControl>,
 ) -> Result<(Consumer<f32>, StretchWorker), StretchError> {
+    control.set_seek_preroll(preset_preroll_frames(sample_rate) as u64);
     let (producer, consumer) = RingBuffer::new(OUTPUT_RING_SAMPLES);
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
@@ -160,6 +161,12 @@ pub fn spawn(
     ))
 }
 
+/// Pré-roll d'un bloc plus un intervalle Signalsmith (0,12 s + 0,03 s).
+fn preset_preroll_frames(sample_rate: u32) -> usize {
+    let rate = sample_rate.max(1) as f64;
+    (((rate * 0.12).round() as usize) + ((rate * 0.03).round() as usize)).max(1)
+}
+
 fn run(
     mut source: Consumer<f32>,
     mut output: Producer<f32>,
@@ -170,6 +177,7 @@ fn run(
     let mut stretch = Stretch::preset_default(2, sample_rate.max(1));
     let mut input = vec![0.0_f32; MAX_INPUT_FRAMES * 2];
     let mut block = vec![0.0_f32; OUTPUT_FRAMES * 2];
+    let mut preroll_buffer = vec![0.0_f32; preset_preroll_frames(sample_rate) * 2];
     let mut history = ScratchHistory::new(sample_rate.max(1) as usize * SCRATCH_HISTORY_SECONDS);
     let mut position = 0_u64;
     let mut last_output = [0.0_f32; 2];
@@ -197,6 +205,29 @@ fn run(
             history.clear();
             stretch.reset();
             resume_fade = 0;
+            let preroll_frames = usize::try_from(target.min(control.seek_preroll()))
+                .unwrap_or(0)
+                .min(preroll_buffer.len() / 2);
+            if preroll_frames > 0 {
+                let samples = &mut preroll_buffer[..preroll_frames * 2];
+                match read_frames(
+                    &mut source,
+                    samples,
+                    stop,
+                    control,
+                    processed_seek_generation,
+                ) {
+                    ReadOutcome::Filled => {
+                        for frame in samples.as_chunks::<2>().0 {
+                            history.push([frame[0], frame[1]]);
+                        }
+                        let rate = control.target_rate().clamp(0.5, 2.0) as f64;
+                        stretch.seek(&samples[..], rate);
+                    }
+                    ReadOutcome::SeekPending => continue,
+                    ReadOutcome::Stopped => break,
+                }
+            }
             continue;
         }
         if control.scratch() {
@@ -324,22 +355,24 @@ fn read_frames(
     control: &PlaybackControl,
     processed_seek_generation: u64,
 ) -> ReadOutcome {
-    let needed = buffer.len();
-    loop {
+    let mut filled = 0;
+    while filled < buffer.len() {
         if stop.load(Ordering::Relaxed) || consumer.is_abandoned() {
             return ReadOutcome::Stopped;
         }
         if !control.scratch() && control.seek_generation() != processed_seek_generation {
             return ReadOutcome::SeekPending;
         }
-        if consumer.slots() >= needed {
-            for sample in buffer.iter_mut() {
-                *sample = consumer.pop().unwrap_or(0.0);
-            }
-            return ReadOutcome::Filled;
+        let available = consumer.slots().min(buffer.len() - filled);
+        for sample in &mut buffer[filled..filled + available] {
+            *sample = consumer.pop().unwrap_or(0.0);
         }
-        thread::park_timeout(Duration::from_millis(1));
+        filled += available;
+        if filled < buffer.len() {
+            thread::park_timeout(Duration::from_millis(1));
+        }
     }
+    ReadOutcome::Filled
 }
 
 fn write_frames(producer: &mut Producer<f32>, samples: &[f32], stop: &AtomicBool) -> bool {
@@ -471,6 +504,37 @@ mod tests {
         );
     }
 
+    fn high_frequency_ratio(window: &[f32], sample_rate: u32) -> f32 {
+        let length = window.len();
+        let mut planner = rustfft::FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(length);
+        let mut buffer: Vec<rustfft::num_complex::Complex32> = window
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| {
+                let hann =
+                    0.5 - 0.5 * (2.0 * std::f32::consts::PI * index as f32 / length as f32).cos();
+                rustfft::num_complex::Complex32::new(sample * hann, 0.0)
+            })
+            .collect();
+        fft.process(&mut buffer);
+        let first_high = (2_000 * length).div_ceil(sample_rate as usize);
+        let mut total = 0.0_f32;
+        let mut high = 0.0_f32;
+        for (bin, value) in buffer.iter().enumerate().take(length / 2).skip(1) {
+            let energy = value.norm_sqr();
+            total += energy;
+            if bin >= first_high {
+                high += energy;
+            }
+        }
+        if total > 1e-12 {
+            high / total
+        } else {
+            0.0
+        }
+    }
+
     #[test]
     fn scratch_transition_has_no_large_jump() {
         let source = tone(440.0, 48_000, 4.0);
@@ -499,6 +563,17 @@ mod tests {
             .map(|window| (window[1] - window[0]).abs())
             .fold(0.0_f32, f32::max);
         assert!(maximum < 0.6, "saut de {maximum}");
+        let (spectral, index) = mono[16_384..]
+            .windows(2_048)
+            .step_by(256)
+            .enumerate()
+            .map(|(index, window)| (high_frequency_ratio(window, 48_000), 16_384 + index * 256))
+            .max_by(|left, right| left.0.total_cmp(&right.0))
+            .unwrap_or((0.0, 0));
+        assert!(
+            spectral < 0.01,
+            "énergie haute fréquence anormale autour du scratch : {spectral} à l'échantillon {index}"
+        );
     }
 
     #[test]
@@ -515,6 +590,26 @@ mod tests {
             (frequency - 440.0).abs() < 1.3,
             "fréquence = {frequency} Hz"
         );
+    }
+
+    #[test]
+    fn key_lock_stays_within_five_cents_at_plus_minus_twenty_percent() {
+        for rate in [0.8_f32, 1.2_f32] {
+            let semitones = 12.0 * rate.log2();
+            let output = run_stretch(semitones, true);
+            let mono: Vec<f32> = output
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|frame| frame[0])
+                .collect();
+            let frequency = dominant_frequency(&mono[16_384..], 48_000);
+            let cents = 1_200.0 * (frequency / 440.0).log2();
+            assert!(
+                cents.abs() < 5.0,
+                "rate {rate} : fréquence = {frequency} Hz, écart = {cents} cents"
+            );
+        }
     }
 
     #[test]

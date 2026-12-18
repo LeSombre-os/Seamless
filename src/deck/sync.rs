@@ -122,5 +122,7 @@ mod tests {
             master_phase += master_bpm * dt / 60.0;
         }
         assert!(error.abs() < 0.002, "erreur finale = {error}");
+        let drift_ms = error.abs() * 60_000.0 / master_bpm;
+        assert!(drift_ms < 1.0, "dérive finale = {drift_ms} ms");
     }
 }

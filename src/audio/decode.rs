@@ -334,7 +334,12 @@ fn decode_loop(
     while !stop.load(Ordering::Relaxed) {
         if let Some(control) = control {
             if let Some((frames, generation)) = control.take_seek_with_generation() {
-                let seconds = frames as f64 / target_rate.max(1) as f64;
+                let seek_frames = if control.seek_handshake() {
+                    frames.saturating_sub(control.seek_preroll())
+                } else {
+                    frames
+                };
+                let seconds = seek_frames as f64 / target_rate.max(1) as f64;
                 let mut reached = frames;
                 if let Some(time) = Time::try_from_secs_f64(seconds) {
                     let seek = SeekTo::Time {
