@@ -405,7 +405,7 @@ La Phase 1 est validée lorsque :
 3. Changer le pitch du master et vérifier que le follower suit.
 4. Laisser jouer 60 s et relever l'écart de beat.
 
-**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté matériellement ; la simulation PI sur 60 s (128 vs 124,2 BPM) vérifie une dérive < 1 ms, mais le calcul réel utilise la position source du worker et ne compense pas la latence audible.**
+**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté matériellement ; la simulation PI sur 60 s (128 vs 124,2 BPM) vérifie une dérive < 1 ms. Depuis la revue, la phase utilise une position audible compensée (ring de sortie + `input_latency`/`output_latency` Signalsmith), le correcteur PI n'est intégré que si les deux platines jouent réellement, et une garde empêche toute correction hors lecture ; la latence du périphérique réel n'est pas mesurée, donc le critère matériel reste à confirmer.**
 
 ### MT-P2-04 - Brake/start configurable
 

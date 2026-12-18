@@ -29,6 +29,7 @@ pub struct PlaybackControl {
     seek_handshake: AtomicBool,
     seek_preroll: AtomicU64,
     position_frames: AtomicU64,
+    audible_position_frames: AtomicU64,
     braking: AtomicBool,
     brake_ms: AtomicU32,
     start_ms: AtomicU32,
@@ -66,6 +67,7 @@ impl PlaybackControl {
             seek_handshake: AtomicBool::new(false),
             seek_preroll: AtomicU64::new(0),
             position_frames: AtomicU64::new(0),
+            audible_position_frames: AtomicU64::new(0),
             braking: AtomicBool::new(false),
             brake_ms: AtomicU32::new(250),
             start_ms: AtomicU32::new(50),
@@ -278,6 +280,17 @@ impl PlaybackControl {
         self.position_frames.load(Ordering::Relaxed)
     }
 
+    /// Publie la position audible estimée en trames (latence ring et stretch déduite).
+    pub fn publish_audible_position(&self, frames: u64) {
+        self.audible_position_frames
+            .store(frames, Ordering::Relaxed);
+    }
+
+    /// Position audible estimée en trames.
+    pub fn audible_position_frames(&self) -> u64 {
+        self.audible_position_frames.load(Ordering::Relaxed)
+    }
+
     /// Active ou coupe le freinage (vitesse ramenée à zéro).
     pub fn set_braking(&self, enabled: bool) {
         self.braking.store(enabled, Ordering::Relaxed);
@@ -413,8 +426,10 @@ mod tests {
         let control = PlaybackControl::new();
         control.publish_rate(1.25);
         control.publish_position(9_600);
+        control.publish_audible_position(4_800);
         assert_eq!(control.current_rate(), 1.25);
         assert_eq!(control.position_frames(), 9_600);
+        assert_eq!(control.audible_position_frames(), 4_800);
         assert!(control.key_lock());
         control.set_key_lock(false);
         control.set_scratch(true);

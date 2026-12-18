@@ -1,6 +1,6 @@
 //! Moteur de mixage deux platines, paramètres atomiques et limiteur master.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -83,6 +83,7 @@ pub struct EngineShared {
     limiter_gain: AtomicU32,
     xruns: AtomicU64,
     deck_underruns: [AtomicU64; 2],
+    deck_playing: [AtomicBool; 2],
     cue_overflows: AtomicU64,
     cue_underruns: AtomicU64,
     device_errors: AtomicU64,
@@ -118,6 +119,7 @@ impl EngineShared {
             limiter_gain: AtomicU32::new(1.0_f32.to_bits()),
             xruns: AtomicU64::new(0),
             deck_underruns: [AtomicU64::new(0), AtomicU64::new(0)],
+            deck_playing: [AtomicBool::new(false), AtomicBool::new(false)],
             cue_overflows: AtomicU64::new(0),
             cue_underruns: AtomicU64::new(0),
             device_errors: AtomicU64::new(0),
@@ -152,6 +154,11 @@ impl EngineShared {
     /// Underruns d'une platine.
     pub fn deck_underruns(&self, deck: usize) -> u64 {
         self.deck_underruns[deck.min(1)].load(Ordering::Relaxed)
+    }
+
+    /// Indique si une platine est en lecture.
+    pub fn deck_playing(&self, deck: usize) -> bool {
+        self.deck_playing[deck.min(1)].load(Ordering::Relaxed)
     }
 
     /// Dépassements du ring cue.
@@ -300,6 +307,11 @@ impl EngineHandle {
     /// Underruns d'une platine.
     pub fn deck_underruns(&self, deck: usize) -> u64 {
         self.shared.deck_underruns(deck)
+    }
+
+    /// Indique si une platine est réellement en lecture dans le callback.
+    pub fn deck_playing(&self, deck: usize) -> bool {
+        self.shared.deck_playing(deck)
     }
 
     /// Dépassements du ring cue.
@@ -541,6 +553,10 @@ impl Engine {
         store_f32(&self.shared.limiter_gain, self.limiter.current_gain());
         for deck in 0..2 {
             self.shared.deck_underruns[deck].store(self.decks[deck].underruns(), Ordering::Relaxed);
+            self.shared.deck_playing[deck].store(
+                self.decks[deck].state() == crate::deck::PlaybackState::Playing,
+                Ordering::Relaxed,
+            );
             if self.decks[deck].state() == crate::deck::PlaybackState::Stopped {
                 if let Some(consumer) = self.decks[deck].take_consumer() {
                     self.retire_consumer(consumer);
@@ -669,6 +685,25 @@ mod tests {
         handle.stop(0).expect("stop");
         engine.drain_commands();
         assert_eq!(engine.decks[0].state(), crate::deck::PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn deck_playing_is_exposed_to_the_ui() {
+        let (mut engine, mut handle) = engine_with_tone(48_000.0, 0.25);
+        let mut master = vec![0.0; 512 * 2];
+        let mut cue = vec![0.0; 512 * 2];
+        assert!(!handle.deck_playing(0));
+        engine.render(&mut master, &mut cue);
+        assert!(handle.deck_playing(0));
+        handle.pause(0).expect("pause");
+        engine.render(&mut master, &mut cue);
+        assert!(!handle.deck_playing(0));
+        handle.play(0).expect("play");
+        engine.render(&mut master, &mut cue);
+        assert!(handle.deck_playing(0));
+        handle.brake(0, 32).expect("brake");
+        engine.render(&mut master, &mut cue);
+        assert!(!handle.deck_playing(0));
     }
 
     #[test]

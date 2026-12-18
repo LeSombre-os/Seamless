@@ -37,7 +37,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - Le seek UI, les hot cues, le Beat Jump, les boucles, le Loop Roll, le Slip et le Slicer passent par `PlaybackControl` ; la commande Seek du deck reste un placeholder. Le ring source est vidé au seek et le pré-roll STFT de 0,15 s évite le silence après reset, mais le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons (y compris au raccord de boucle). Le Slip utilise une horloge virtuelle UI et non les trames rendues par le worker.
 - Les hot cues sont persistés dans `seamless/hot_cues.tsv` (clé = chemin canonique de la piste) ; la migration SQLite et la validation réelle sur plusieurs redémarrages restent à faire en Phase 3.
-- Le sync de phase compare les positions source des workers (pas la latence audible compensée) ; la simulation PI sur 60 s donne une dérive < 1 ms, mais la dérive audio réelle sur 60 s reste à mesurer et à valider.
+- Le sync de phase utilise une position audible estimée (position source moins la latence du ring de sortie et les latences Signalsmith) et n'intègre le correcteur PI que lorsque les deux platines jouent ; la latence du périphérique n'est pas mesurée et la dérive audio réelle < 1 ms sur 60 s reste à valider.
 - Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.
 - La latence réelle, l'absence d'xrun sur 10 minutes, le rendu à 60 FPS et la précision BPM/tonalité sur un corpus réel doivent être mesurés sur matériel, conformément à [`docs/manual-tests.md`](docs/manual-tests.md).
 - ASIO nécessite le SDK Steinberg et n'est pas compilé par la CI par défaut.

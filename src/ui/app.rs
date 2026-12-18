@@ -398,9 +398,18 @@ impl SeamlessApp {
         self.decks[follower].pitch = semitones;
         self.decks[follower].control.set_pitch_semitones(semitones);
 
+        if !(self.engine.deck_playing(master) && self.engine.deck_playing(follower)) {
+            self.sync_controllers[0].reset();
+            self.sync_controllers[1].reset();
+            self.sync_last = Instant::now();
+            self.decks[follower].control.set_sync_correction(0.0);
+            return;
+        }
         let sample_rate = self.sample_rate.max(1) as f64;
-        let master_seconds = self.decks[master].control.position_frames() as f64 / sample_rate;
-        let follower_seconds = self.decks[follower].control.position_frames() as f64 / sample_rate;
+        let master_seconds =
+            self.decks[master].control.audible_position_frames() as f64 / sample_rate;
+        let follower_seconds =
+            self.decks[follower].control.audible_position_frames() as f64 / sample_rate;
         let Some(master_phase) = self.decks[master].phase_at(master_seconds) else {
             return;
         };

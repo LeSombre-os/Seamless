@@ -167,6 +167,22 @@ fn preset_preroll_frames(sample_rate: u32) -> usize {
     (((rate * 0.12).round() as usize) + ((rate * 0.03).round() as usize)).max(1)
 }
 
+/// Estime la position source réellement audible en déduisant la latence du ring
+/// de sortie et celle du STFT Signalsmith.
+fn audible_position_frames(
+    position: u64,
+    queued_frames: usize,
+    input_latency: usize,
+    output_latency: usize,
+    rate: f32,
+) -> u64 {
+    let output_delay = ((queued_frames as f32 + output_latency as f32) * rate.max(0.0)).round();
+    let output_delay = output_delay.max(0.0) as u64;
+    position
+        .saturating_sub(input_latency as u64)
+        .saturating_sub(output_delay)
+}
+
 fn run(
     mut source: Consumer<f32>,
     mut output: Producer<f32>,
@@ -199,6 +215,7 @@ fn run(
             processed_seek_generation = generation;
             position = target;
             control.publish_position(position);
+            control.publish_audible_position(position);
             if !control.seek_handshake() {
                 control.acknowledge_seek_drain(generation);
             }
@@ -309,7 +326,15 @@ fn run(
             break;
         }
         position = position.saturating_add(input_frames as u64);
+        let queued_frames = OUTPUT_RING_SAMPLES.saturating_sub(output.slots()) / 2;
         control.publish_position(position);
+        control.publish_audible_position(audible_position_frames(
+            position,
+            queued_frames,
+            stretch.input_latency(),
+            stretch.output_latency(),
+            rate,
+        ));
         control.publish_rate(rate);
         if let Some((loop_start, loop_end)) = control.loop_range() {
             if position >= loop_end {
@@ -482,6 +507,30 @@ mod tests {
     }
 
     #[test]
+    fn worker_publishes_audible_position_behind_source() {
+        let source = tone(440.0, 48_000, 3.0);
+        let (mut producer, consumer) = RingBuffer::new(524_288);
+        for sample in &source {
+            producer.push(*sample).expect("source");
+        }
+        let control = Arc::new(PlaybackControl::new());
+        let (mut output, worker) = spawn(consumer, 48_000, Arc::clone(&control)).expect("spawn");
+        let _ = collect(&mut output, 24_000);
+        let source_position = control.position_frames();
+        let audible_position = control.audible_position_frames();
+        worker.stop();
+        assert!(source_position > 0, "position source = {source_position}");
+        assert!(
+            audible_position > 0,
+            "position audible = {audible_position}"
+        );
+        assert!(
+            audible_position < source_position,
+            "audible {audible_position} doit retarder sur source {source_position}"
+        );
+    }
+
+    #[test]
     fn rate_ramp_starts_and_brakes_in_configured_time() {
         let mut ramp = RateRamp::new();
         let mut speed = 0.0;
@@ -502,6 +551,23 @@ mod tests {
             (elapsed as i64 - 12_000).abs() <= 480,
             "durée de brake = {elapsed}"
         );
+    }
+
+    #[test]
+    fn audible_position_deducts_ring_and_stretch_latency() {
+        assert_eq!(
+            audible_position_frames(48_000, 1_000, 2_000, 500, 1.0),
+            44_500
+        );
+        assert_eq!(
+            audible_position_frames(48_000, 1_000, 2_000, 500, 0.5),
+            45_250
+        );
+        assert_eq!(
+            audible_position_frames(48_000, 1_000, 2_000, 500, 2.0),
+            43_000
+        );
+        assert_eq!(audible_position_frames(100, 1_000, 2_000, 500, 1.0), 0);
     }
 
     fn high_frequency_ratio(window: &[f32], sample_rate: u32) -> f32 {

@@ -27,10 +27,13 @@
 ## 2. Limites/améliorations techniques connues
 
 - [x] **Ring de sortie du stretch** : réduit de 32 768 à 8 192 échantillons (≈85 ms à 48 kHz) ; la marge anti-underrun réelle reste à mesurer (voir validations matérielles).
-- [ ] **Sync phase** : le calcul UI utilise `position_frames()` du worker (position source),
-  sans compensation de la latence audible (ring + Signalsmith). La simulation PI sur 60 s
-  (128 vs 124,2 BPM) vérifie une dérive simulée < 1 ms, mais le critère < 1 ms/60 s n'est pas
-  mesuré en audio réel ; mesurer et corriger la phase au niveau de la sortie.
+- [x] **Sync phase** : le worker publie désormais `audible_position_frames` en déduisant
+  la latence du ring de sortie (8 192 échantillons) et les latences `input_latency` /
+  `output_latency` de Signalsmith ; l'UI utilise cette position pour la phase et
+  n'intègre le correcteur PI que lorsque les deux platines jouent réellement
+  (`EngineHandle::deck_playing`). Validé par tests unitaires (compensation, worker,
+  contrôle, moteur) ; la latence réelle du périphérique n'est pas mesurée et la
+  dérive audible < 1 ms/60 s reste à vérifier matériellement (MT-P2-03).
 - [x] **Master deck côté UI** : sélecteur « Master auto / Master A / Master B » dans la barre de mixage (`sync_deck_pair`) ; le follower reste choisi uniquement si sa case sync est active. Validé par tests unitaires, à vérifier matériellement (MT-P2-03).
 - [x] **Brake/Start configurable** : rampe de vitesse dans le worker (`RateRamp`), sliders UI 50–2 000 ms, bouton Stop avec freinage et retrait du consumer après freinage ; validé par tests unitaires, à écouter sur matériel réel (MT-P2-04).
 - [ ] **Scratch** : historique arrière seulement (offset positif saturé) ; UI limitée à un offset signé -3..+3 s et une case Scratch (pas de geste continu). Le test synthétique de continuité et d'analyse spectrale (ratio HF < 0,01) est vert, mais l'analyse sur signal matériel reste à faire. La reprise passe par un seek fiabilisé (ring source vidé, pré-roll Signalsmith 0,15 s pour éviter le silence après reset), mais le ring de sortie du worker peut encore contenir jusqu'à ~85 ms d'anciens échantillons. Le temps virtuel Slip est approximé par horloge UI (`dt × current_rate`) plutôt que par les trames réellement rendues par le worker.
@@ -50,7 +53,8 @@
   stretché branché.
 - [x] **Revue `code-reviewer`** effectuée : `docs/reviews/2026-12-18-phase-2.md`
   (verdict : conformité partielle, aucun bloquant temps réel détecté ; finding majeur
-  P2-M1 sync sans compensation de latence/garde lecture ; mineurs P2-m1 à P2-m6).
+  P2-M1 corrigé depuis : position audible compensée et garde des deux platines en
+  lecture ; mineurs P2-m1 à P2-m6 restants).
   Le plan historique `docs/superpowers/plans/2026-12-15-phase-2-time-stretch-sync.md`
   reste non coché.
 - [ ] **Tests manquants** : sync deux decks simulés avec latence, validation
