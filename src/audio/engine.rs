@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::deck::Deck;
+use crate::deck::{sync_deck_pair, Deck};
 use crate::dsp::{gains, BipolarFilter, CrossfaderCurve, EqBand, Limiter, Meter, ThreeBandEq};
 
 const MAX_BLOCK: usize = 2048;
@@ -48,6 +48,20 @@ pub enum EngineCommand {
     },
     /// Demande un seek (placeholder Phase 1).
     Seek(usize, f64),
+    /// Renseigne le tempo analysé d'une platine (`None` si inconnu).
+    SetTrackInfo {
+        /// Index de la platine.
+        deck: usize,
+        /// Tempo en BPM.
+        bpm: Option<f32>,
+    },
+    /// Met à jour les demandes de sync et le maître (`0` auto, `1` A, `2` B).
+    SetSync {
+        /// Sync actif par platine.
+        sync: [bool; 2],
+        /// Mode de maître.
+        master: u8,
+    },
 }
 
 /// Instantané des vu-mètres pour l'UI.
@@ -84,6 +98,9 @@ pub struct EngineShared {
     xruns: AtomicU64,
     deck_underruns: [AtomicU64; 2],
     deck_playing: [AtomicBool; 2],
+    track_bpm: [AtomicU32; 2],
+    sync_enabled: [AtomicBool; 2],
+    sync_master: AtomicU8,
     cue_overflows: AtomicU64,
     cue_underruns: AtomicU64,
     device_errors: AtomicU64,
@@ -120,6 +137,9 @@ impl EngineShared {
             xruns: AtomicU64::new(0),
             deck_underruns: [AtomicU64::new(0), AtomicU64::new(0)],
             deck_playing: [AtomicBool::new(false), AtomicBool::new(false)],
+            track_bpm: [AtomicU32::new(0), AtomicU32::new(0)],
+            sync_enabled: [AtomicBool::new(false), AtomicBool::new(false)],
+            sync_master: AtomicU8::new(0),
             cue_overflows: AtomicU64::new(0),
             cue_underruns: AtomicU64::new(0),
             device_errors: AtomicU64::new(0),
@@ -159,6 +179,27 @@ impl EngineShared {
     /// Indique si une platine est en lecture.
     pub fn deck_playing(&self, deck: usize) -> bool {
         self.deck_playing[deck.min(1)].load(Ordering::Relaxed)
+    }
+
+    /// Tempo analysé connu pour une platine.
+    pub fn track_bpm(&self, deck: usize) -> Option<f32> {
+        let raw = self.track_bpm[deck.min(1)].load(Ordering::Relaxed);
+        if raw == 0 {
+            return None;
+        }
+        let bpm = f32::from_bits(raw);
+        (bpm.is_finite() && bpm > 0.0).then_some(bpm)
+    }
+
+    /// Couple maître/suiveur de sync calculé depuis les flags et le mode maître.
+    pub fn sync_pair(&self) -> Option<(usize, usize)> {
+        sync_deck_pair(
+            [
+                self.sync_enabled[0].load(Ordering::Relaxed),
+                self.sync_enabled[1].load(Ordering::Relaxed),
+            ],
+            self.sync_master.load(Ordering::Relaxed),
+        )
     }
 
     /// Dépassements du ring cue.
@@ -314,6 +355,36 @@ impl EngineHandle {
         self.shared.deck_playing(deck)
     }
 
+    /// Renseigne le tempo analysé d'une platine (`None` si inconnu).
+    pub fn set_track_info(&mut self, deck: usize, bpm: Option<f32>) -> Result<(), CommandError> {
+        self.commands
+            .push(EngineCommand::SetTrackInfo {
+                deck: deck.min(1),
+                bpm,
+            })
+            .map_err(|_| CommandError)
+    }
+
+    /// Tempo analysé connu pour une platine.
+    pub fn track_bpm(&self, deck: usize) -> Option<f32> {
+        self.shared.track_bpm(deck)
+    }
+
+    /// Met à jour les demandes de sync et le mode de maître.
+    pub fn set_sync(&mut self, sync: [bool; 2], master: u8) -> Result<(), CommandError> {
+        self.commands
+            .push(EngineCommand::SetSync {
+                sync,
+                master: master.min(2),
+            })
+            .map_err(|_| CommandError)
+    }
+
+    /// Couple maître/suiveur de sync géré par le moteur.
+    pub fn sync_pair(&self) -> Option<(usize, usize)> {
+        self.shared.sync_pair()
+    }
+
     /// Dépassements du ring cue.
     pub fn cue_overflows(&self) -> u64 {
         self.shared.cue_overflows()
@@ -467,6 +538,18 @@ impl Engine {
                     self.decks[deck.min(1)].brake(frames);
                 }
                 EngineCommand::Seek(deck, seconds) => self.decks[deck.min(1)].seek(seconds),
+                EngineCommand::SetTrackInfo { deck, bpm } => {
+                    let value = bpm.filter(|value| value.is_finite() && *value > 0.0);
+                    store_f32(&self.shared.track_bpm[deck.min(1)], value.unwrap_or(0.0));
+                }
+                EngineCommand::SetSync { sync, master } => {
+                    for deck in 0..2 {
+                        self.shared.sync_enabled[deck].store(sync[deck], Ordering::Relaxed);
+                    }
+                    self.shared
+                        .sync_master
+                        .store(master.min(2), Ordering::Relaxed);
+                }
             }
         }
     }
@@ -685,6 +768,34 @@ mod tests {
         handle.stop(0).expect("stop");
         engine.drain_commands();
         assert_eq!(engine.decks[0].state(), crate::deck::PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn sync_and_track_info_are_managed_by_engine() {
+        let (mut engine, mut handle) = Engine::new(48_000.0);
+        let mut master = vec![0.0; 16];
+        let mut cue = vec![0.0; 16];
+        engine.render(&mut master, &mut cue);
+        assert_eq!(handle.track_bpm(0), None);
+        assert_eq!(handle.sync_pair(), None);
+        handle.set_track_info(0, Some(128.0)).expect("bpm");
+        handle.set_track_info(1, Some(124.0)).expect("bpm");
+        handle.set_sync([false, true], 0).expect("sync");
+        engine.render(&mut master, &mut cue);
+        assert_eq!(handle.track_bpm(0), Some(128.0));
+        assert_eq!(handle.sync_pair(), Some((0, 1)));
+        handle.set_sync([true, false], 2).expect("sync");
+        engine.render(&mut master, &mut cue);
+        assert_eq!(handle.sync_pair(), Some((1, 0)));
+        handle.set_sync([true, true], 1).expect("sync");
+        engine.render(&mut master, &mut cue);
+        assert_eq!(handle.sync_pair(), Some((0, 1)));
+        handle.set_sync([true, false], 1).expect("sync");
+        engine.render(&mut master, &mut cue);
+        assert_eq!(handle.sync_pair(), None);
+        handle.set_track_info(0, Some(f32::NAN)).expect("bpm");
+        engine.render(&mut master, &mut cue);
+        assert_eq!(handle.track_bpm(0), None);
     }
 
     #[test]

@@ -15,8 +15,8 @@ use crate::audio::engine::{Engine, EngineHandle};
 use crate::audio::stretch::{self, StretchWorker};
 use crate::deck::{
     beat_jump_target, default_cue_store_path, load_hot_cues, phase_error, save_hot_cues,
-    slice_range, sync_deck_pair, HotCueBank, LoopRoll, PlaybackControl, SlipClock, SyncController,
-    HOT_CUE_SLOTS, SLICER_SLICES,
+    slice_range, HotCueBank, LoopRoll, PlaybackControl, SlipClock, SyncController, HOT_CUE_SLOTS,
+    SLICER_SLICES,
 };
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::ui::waveform;
@@ -38,6 +38,7 @@ enum DeckAction {
     Stop(usize),
     Cue(usize),
     Seek(usize, f64),
+    SyncChanged,
     SaveCues(usize),
 }
 
@@ -313,6 +314,7 @@ impl SeamlessApp {
             self.decks[index].tap_times.clear();
             self.decks[index].cues = HotCueBank::new();
             self.decks[index].cue_edit_slot = 0;
+            let _ = self.engine.set_track_info(index, None);
         }
         self.decks[index].error = None;
         self.decks[index].control.set_braking(false);
@@ -380,9 +382,7 @@ impl SeamlessApp {
     }
 
     fn apply_tempo_sync(&mut self) {
-        let Some((master, follower)) =
-            sync_deck_pair([self.decks[0].sync, self.decks[1].sync], self.sync_master)
-        else {
+        let Some((master, follower)) = self.engine.sync_pair() else {
             return;
         };
         self.decks[master].control.set_sync_correction(0.0);
@@ -426,6 +426,7 @@ impl SeamlessApp {
 
     fn update_analysis(&mut self) {
         while let Ok(message) = self.analysis_rx.try_recv() {
+            let mut track_bpm = None;
             if let Some(deck) = self.decks.get_mut(message.deck) {
                 if deck.analysis_generation != message.generation {
                     continue;
@@ -435,11 +436,15 @@ impl SeamlessApp {
                         deck.beatgrid =
                             BeatGrid::from_analysis(result.first_beat_seconds, result.bpm);
                         deck.tap_times.clear();
+                        track_bpm = Some(result.bpm);
                         deck.analysis = Some(result);
                         deck.error = None;
                     }
                     Err(error) => deck.error = Some(error),
                 }
+            }
+            if let Some(bpm) = track_bpm {
+                let _ = self.engine.set_track_info(message.deck, bpm);
             }
         }
     }
@@ -460,6 +465,14 @@ impl SeamlessApp {
             }
             match action {
                 DeckAction::Load(index, path) => self.load_deck(index, path),
+                DeckAction::SyncChanged => {
+                    if let Err(error) = self
+                        .engine
+                        .set_sync([self.decks[0].sync, self.decks[1].sync], self.sync_master)
+                    {
+                        self.status = format!("Sync : {error}");
+                    }
+                }
                 DeckAction::Play(index) => {
                     self.decks[index].control.set_braking(false);
                     match self.engine.play(index) {
@@ -1034,9 +1047,12 @@ impl SeamlessApp {
         if ui.checkbox(&mut deck.key_lock, "Key Lock").changed() {
             deck.control.set_key_lock(deck.key_lock);
         }
-        if ui.checkbox(&mut deck.sync, "Sync tempo + phase").changed() && !deck.sync {
-            deck.control.set_sync_correction(0.0);
-            deck.control.set_pitch_semitones(deck.pitch);
+        if ui.checkbox(&mut deck.sync, "Sync tempo + phase").changed() {
+            if !deck.sync {
+                deck.control.set_sync_correction(0.0);
+                deck.control.set_pitch_semitones(deck.pitch);
+            }
+            actions.push(DeckAction::SyncChanged);
         }
         ui.horizontal(|ui| {
             if ui
@@ -1126,6 +1142,12 @@ impl SeamlessApp {
                     deck.control.set_sync_correction(0.0);
                 }
                 self.sync_last = Instant::now();
+                if let Err(error) = self
+                    .engine
+                    .set_sync([self.decks[0].sync, self.decks[1].sync], self.sync_master)
+                {
+                    self.status = format!("Sync : {error}");
+                }
             }
             let mut thru = self.engine.thru();
             if ui.checkbox(&mut thru, "Thru").changed() {

@@ -401,11 +401,11 @@ La Phase 1 est validée lorsque :
 **Prérequis** : deux morceaux analysés avec BPM différents, chargés.
 
 1. Activer « Sync tempo + phase » sur le follower, vérifier que le pitch fader du follower est piloté.
-2. Choisir le master dans le sélecteur « Master auto / Master A / Master B » et vérifier que le follower suit le bon deck.
+2. Choisir le master dans le sélecteur « Master auto / Master A / Master B » et vérifier que le follower suit le bon deck (le couple est géré par `EngineCommand::SetSync`/`EngineHandle::sync_pair`).
 3. Changer le pitch du master et vérifier que le follower suit.
 4. Laisser jouer 60 s et relever l'écart de beat.
 
-**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté matériellement ; la simulation PI sur 60 s (128 vs 124,2 BPM) vérifie une dérive < 1 ms. Depuis la revue, la phase utilise une position audible compensée (ring de sortie + `input_latency`/`output_latency` Signalsmith), le correcteur PI n'est intégré que si les deux platines jouent réellement, et une garde empêche toute correction hors lecture ; la latence du périphérique réel n'est pas mesurée, donc le critère matériel reste à confirmer.**
+**Résultat attendu** : beats alignés, dérive < 1 ms sur 60 s après verrouillage. **Statut : non exécuté matériellement ; la simulation PI sur 60 s (128 vs 124,2 BPM) vérifie une dérive < 1 ms. Le BPM des pistes et le mode maître sont portés côté moteur (`SetTrackInfo`/`SetSync`, test unitaire vert). Depuis la revue, la phase utilise une position audible compensée (ring de sortie + `input_latency`/`output_latency` Signalsmith), le correcteur PI n'est intégré que si les deux platines jouent réellement, et une garde empêche toute correction hors lecture ; la latence du périphérique réel n'est pas mesurée, donc le critère matériel reste à confirmer.**
 
 ### MT-P2-04 - Brake/start configurable
 

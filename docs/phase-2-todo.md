@@ -1,6 +1,6 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-18, après les commits `9767ecf` à `eedee2e` et la revue
+> État au 2026-12-18, après les commits `9767ecf` à `c5325ef` et la revue
 > `docs/reviews/2026-12-18-phase-2.md` (plage `a519e92..eedee2e`).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
@@ -47,8 +47,15 @@
 - [x] **Hot cues et Beat Jump** : `HotCueBank` (8 pads colorés par deck, nommables, effaçables) et `beat_jump_target` (±1/2/4/8/16 temps, borné à la durée) ; UI pads par deck, seek via `PlaybackControl`. Hot cues persistés par piste dans `seamless/hot_cues.tsv` (clé chemin canonique, échappement des champs, écriture atomique, préservation des autres pistes) via `load_hot_cues`/`save_hot_cues` ; validé par tests unitaires et test d'intégration, redémarrage réel à vérifier (MT-P2-06) ; migration SQLite en Phase 3.
 - [x] **Loops manuel et longueur** : `PlaybackControl` porte une plage `[start, end[` (`set_loop`, `clear_loop`, `loop_range`) ; UI boutons « In », « Out », « Auto » (longueur 1/32 à 32 temps selon BPM) et « Loop off » ; le worker déclenche un seek au début de boucle quand la position dépasse la fin. Validé par tests unitaires et test d'intégration WAV 440/880, non validé matériellement (MT-P2-07) ; le wrap réinitialise le stretch et peut produire un léger raccord.
 - [x] **Loop Roll, Slip et Slicer** : `LoopRoll` et `slice_range` dans `src/deck/pads.rs`, `SlipClock` pour la position virtuelle, atomiques `slip`/`slip_target` dans `PlaybackControl`, sortie scratch vers la cible Slip ; UI Loop Roll (1/8→2 temps), case Slip (Flux) et 8 boutons Slicer momentanés restaurant la boucle précédente. Validé par tests unitaires et tests d'intégration WAV 440/880, non validé matériellement (MT-P2-08) ; le wrap/seek réinitialise le stretch et peut produire un léger raccord.
-- [ ] **`EngineCommand::SetTrackInfo/SetSync`** et master côté moteur — non implémentés
-  (sync géré dans l'UI pour l'instant).
+- [x] **`EngineCommand::SetTrackInfo/SetSync` et master côté moteur** :
+  `EngineCommand::SetTrackInfo { deck, bpm }` et `SetSync { sync, master }` alimentent
+  les atomiques `EngineShared::{track_bpm, sync_enabled, sync_master}` dans le callback
+  (sans allocation) ; `EngineHandle::{set_track_info, track_bpm, set_sync, sync_pair}`
+  exposent l'état, et l'UI pousse les infos d'analyse, les cases Sync et le choix
+  Auto/A/B puis lit `sync_pair()` pour le couple maître/suiveur. Validé par test unitaire
+  moteur (`sync_and_track_info_are_managed_by_engine`). Limite : la boucle tempo/phase
+  (pitch follower, PI) reste calculée côté UI à partir de la beatgrid éditable ; aucune
+  phase n'est calculée dans le callback audio.
 - [ ] **Allocation dans le callback** : étendre le test `no_alloc` au chemin avec deck
   stretché branché.
 - [x] **Revue `code-reviewer`** effectuée : `docs/reviews/2026-12-18-phase-2.md`

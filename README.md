@@ -8,7 +8,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
 - **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall (master + cue), décodage Symphonia, analyse BPM/tonalité/forme d'onde en streaming et interface egui. CI 8/8 verte sur le dernier commit ; les sorties matérielles et les objectifs de latence restent à valider manuellement.
-- **Phase 2 - Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable (premier temps, BPM, ancres, tap tempo), hot cues persistés dans un fichier de configuration, Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase approximatif côté UI. La persistance SQLite de la beatgrid et le master côté moteur restent à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
+- **Phase 2 - Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable (premier temps, BPM, ancres, tap tempo), hot cues persistés dans un fichier de configuration, Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase (correcteur PI UI, BPM et sélection master Auto/A/B portés par le moteur via `SetTrackInfo`/`SetSync`). La persistance SQLite de la beatgrid reste à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
 - Les phases 3 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
 
 ## Fonctionnalités Phase 1
@@ -26,7 +26,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - Time-stretch et pitch ±12 demi-tons par worker Signalsmith Stretch hors callback ; Key Lock active/désactive la transposition.
 - Scratch avec historique de 3 s, interpolation Catmull-Rom et fondu ; case Scratch et slider d'offset signé -3..+3 s ; offset positif borné à la trame la plus récente.
-- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; sélection du master automatique ou forcée sur le Deck A/B, le master et son pitch pilotent le follower.
+- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; BPM analysé, cases Sync et sélection du master automatique ou forcée sur le Deck A/B portés côté moteur (`SetTrackInfo`/`SetSync`, `sync_pair`) ; le master et son pitch pilotent le follower.
 - Brake/start configurable (50–2 000 ms) : rampe de vitesse linéaire dans le worker, sliders par deck et bouton Stop qui freine avant l'arrêt.
 - Beatgrid éditable : premier temps détecté (`first_beat_seconds`), réglage du premier temps et du BPM, ancres multiples au temps courant, suppression d'ancre et tap tempo ; la phase de sync utilise la grille éditée.
 - Seek du décodeur sur demande (`PlaybackControl::request_seek`) avec handshake générationnel décodeur/worker qui vide le ring source et pré-roll STFT Signalsmith de 0,15 s (pour éviter le silence après reset) ; clic dans la waveform et tête de lecture suivant la position.
