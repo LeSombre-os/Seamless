@@ -4,8 +4,12 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use seamless::audio::engine::Engine;
+use seamless::audio::stretch;
+use seamless::deck::PlaybackControl;
 
 thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
@@ -89,4 +93,40 @@ fn attach_and_stop_do_not_deallocate_in_callback() {
     handle.drain_retired();
     let (_, deallocations_after) = stop_measure();
     assert!(deallocations_after > 0);
+}
+
+#[test]
+fn engine_render_with_stretch_worker_does_not_allocate() {
+    const SAMPLE_RATE: u32 = 48_000;
+    const SOURCE_FRAMES: usize = 24_000;
+    let (mut source_producer, source_consumer) = rtrb::RingBuffer::<f32>::new(SOURCE_FRAMES * 2);
+    for frame in 0..SOURCE_FRAMES {
+        let phase = TAU * 440.0 * frame as f32 / SAMPLE_RATE as f32;
+        let sample = phase.sin() * 0.1;
+        source_producer.push(sample).expect("push left");
+        source_producer.push(sample).expect("push right");
+    }
+    let control = Arc::new(PlaybackControl::new());
+    let (consumer, worker) =
+        stretch::spawn(source_consumer, SAMPLE_RATE, Arc::clone(&control)).expect("spawn");
+    let (mut engine, mut handle) = Engine::new(SAMPLE_RATE as f32);
+    handle.attach_deck(0, consumer).expect("attach");
+    let mut master = vec![0.0_f32; 1_024];
+    let mut cue = vec![0.0_f32; 1_024];
+    for _ in 0..20 {
+        engine.render(&mut master, &mut cue);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    start_measure();
+    for _ in 0..100 {
+        engine.render(&mut master, &mut cue);
+    }
+    let (allocations, deallocations) = stop_measure();
+    worker.stop();
+    drop(source_producer);
+    assert_eq!(allocations, 0, "le callback audio a alloué avec le stretch");
+    assert_eq!(
+        deallocations, 0,
+        "le callback audio a désalloué avec le stretch"
+    );
 }

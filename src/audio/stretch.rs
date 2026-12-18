@@ -191,6 +191,7 @@ fn run(
     stop: &AtomicBool,
 ) {
     let mut stretch = Stretch::preset_default(2, sample_rate.max(1));
+    control.set_stretch_latency(stretch.input_latency(), stretch.output_latency());
     let mut input = vec![0.0_f32; MAX_INPUT_FRAMES * 2];
     let mut block = vec![0.0_f32; OUTPUT_FRAMES * 2];
     let mut preroll_buffer = vec![0.0_f32; preset_preroll_frames(sample_rate) * 2];

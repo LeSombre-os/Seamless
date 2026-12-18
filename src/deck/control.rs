@@ -30,6 +30,8 @@ pub struct PlaybackControl {
     seek_preroll: AtomicU64,
     position_frames: AtomicU64,
     audible_position_frames: AtomicU64,
+    stretch_input_latency: AtomicU32,
+    stretch_output_latency: AtomicU32,
     braking: AtomicBool,
     brake_ms: AtomicU32,
     start_ms: AtomicU32,
@@ -68,6 +70,8 @@ impl PlaybackControl {
             seek_preroll: AtomicU64::new(0),
             position_frames: AtomicU64::new(0),
             audible_position_frames: AtomicU64::new(0),
+            stretch_input_latency: AtomicU32::new(0),
+            stretch_output_latency: AtomicU32::new(0),
             braking: AtomicBool::new(false),
             brake_ms: AtomicU32::new(250),
             start_ms: AtomicU32::new(50),
@@ -291,6 +295,23 @@ impl PlaybackControl {
         self.audible_position_frames.load(Ordering::Relaxed)
     }
 
+    /// Publie les latences internes du time-stretch (entrée, sortie) en trames.
+    pub fn set_stretch_latency(&self, input_frames: usize, output_frames: usize) {
+        let clamp = |frames: usize| frames.min(u32::MAX as usize) as u32;
+        self.stretch_input_latency
+            .store(clamp(input_frames), Ordering::Relaxed);
+        self.stretch_output_latency
+            .store(clamp(output_frames), Ordering::Relaxed);
+    }
+
+    /// Latences internes estimées du time-stretch (entrée, sortie) en trames.
+    pub fn stretch_latency(&self) -> (u32, u32) {
+        (
+            self.stretch_input_latency.load(Ordering::Relaxed),
+            self.stretch_output_latency.load(Ordering::Relaxed),
+        )
+    }
+
     /// Active ou coupe le freinage (vitesse ramenée à zéro).
     pub fn set_braking(&self, enabled: bool) {
         self.braking.store(enabled, Ordering::Relaxed);
@@ -427,9 +448,11 @@ mod tests {
         control.publish_rate(1.25);
         control.publish_position(9_600);
         control.publish_audible_position(4_800);
+        control.set_stretch_latency(5_760, 1_440);
         assert_eq!(control.current_rate(), 1.25);
         assert_eq!(control.position_frames(), 9_600);
         assert_eq!(control.audible_position_frames(), 4_800);
+        assert_eq!(control.stretch_latency(), (5_760, 1_440));
         assert!(control.key_lock());
         control.set_key_lock(false);
         control.set_scratch(true);

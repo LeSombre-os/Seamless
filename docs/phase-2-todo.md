@@ -1,6 +1,6 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-18, après les commits `9767ecf` à `c5325ef` et la revue
+> État au 2026-12-18, après les commits `9767ecf` à `c2e2ca2` et la revue
 > `docs/reviews/2026-12-18-phase-2.md` (plage `a519e92..eedee2e`).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
@@ -12,8 +12,10 @@
   passe, mais la qualité subjective (voix, transitoires, basses) n'est pas vérifiée.
 - [ ] **Écoute réelle du brake/start** : rampe linéaire testée unitairement, mais fluidité et absence de clic sur musique réelle non vérifiées.
 - [ ] **Dérive de sync audible < 1 ms sur 60 s** sur deux decks réels et deux cartes/backend.
-- [ ] **Latence réelle** du worker Signalsmith et latence totale de sortie ; affichage UI
-  de `input_latency`/`output_latency` à brancher après mesure.
+- [ ] **Latence réelle** du worker Signalsmith et latence totale de sortie : l'UI affiche
+  désormais les latences internes `input_latency`/`output_latency` du `Stretch`
+  (via `PlaybackControl::stretch_latency`), mais la latence du périphérique/backend et
+  la latence totale restent à mesurer.
 - [ ] **Zéro xrun sur 10 min** avec le time-stretch actif (Phase 1 + Phase 2).
 - [ ] **60 FPS** de l'UI avec le time-stretch et le sync actifs.
 - [ ] **ASIO/JACK** avec workers de stretch (non compilés par la CI).
@@ -56,18 +58,24 @@
   moteur (`sync_and_track_info_are_managed_by_engine`). Limite : la boucle tempo/phase
   (pitch follower, PI) reste calculée côté UI à partir de la beatgrid éditable ; aucune
   phase n'est calculée dans le callback audio.
-- [ ] **Allocation dans le callback** : étendre le test `no_alloc` au chemin avec deck
-  stretché branché.
+- [x] **Allocation dans le callback** : test `no_alloc` étendu au chemin avec un deck
+  stretché branché (`engine_render_with_stretch_worker_does_not_allocate`, source sin 440 Hz,
+  worker Signalsmith actif, 100 rendus sous compteur d'allocation, worker hors mesure) ;
+  validé localement (allocations/désallocations nulles dans le callback).
 - [x] **Revue `code-reviewer`** effectuée : `docs/reviews/2026-12-18-phase-2.md`
   (verdict : conformité partielle, aucun bloquant temps réel détecté ; finding majeur
   P2-M1 corrigé depuis : position audible compensée et garde des deux platines en
-  lecture ; mineurs P2-m1 à P2-m6 restants).
+  lecture ; P2-m1 corrigé : `SetTrackInfo`/`SetSync` et état maître/BPM portés par le
+  moteur ; P2-m6 corrigé : `no_alloc` couvre un deck stretché ; P2-S1 partiellement
+  traité : latences internes Signalsmith et couple maître → suiveur affichés dans l'UI ;
+  mineurs P2-m3, P2-m4 et P2-m5 restants).
   Le plan historique `docs/superpowers/plans/2026-12-15-phase-2-time-stretch-sync.md`
   reste non coché.
 - [ ] **Tests manquants** : sync deux decks simulés avec latence, validation
   multi-redémarrage des hot cues, persistance réelle de la beatgrid (Phase 3 SQLite).
   Les tests d'acceptation automatisés ajoutés (Key Lock ±20 % < 5 cents, PI 60 s < 1 ms,
-  scratch spectral synthétique, pré-roll seek, persistance TSV) sont couverts ; les tests
+  scratch spectral synthétique, pré-roll seek, persistance TSV, `no_alloc` avec worker
+  stretché) sont couverts ; les tests
   de persistance hot cues sont ignorés sous Miri (`cfg_attr(miri, ignore)`), ignoré
   confirmé par le job Miri vert du run `50378702294` sur `eedee2e`.
 - [ ] **Build Signalsmith** : `libclang` et compilateur C++ requis (documenté dans

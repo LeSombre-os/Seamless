@@ -26,7 +26,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - Time-stretch et pitch ±12 demi-tons par worker Signalsmith Stretch hors callback ; Key Lock active/désactive la transposition.
 - Scratch avec historique de 3 s, interpolation Catmull-Rom et fondu ; case Scratch et slider d'offset signé -3..+3 s ; offset positif borné à la trame la plus récente.
-- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; BPM analysé, cases Sync et sélection du master automatique ou forcée sur le Deck A/B portés côté moteur (`SetTrackInfo`/`SetSync`, `sync_pair`) ; le master et son pitch pilotent le follower.
+- Sync tempo + phase entre les deux decks via un correcteur PI côté UI ; BPM analysé, cases Sync et sélection du master automatique ou forcée sur le Deck A/B portés côté moteur (`SetTrackInfo`/`SetSync`, `sync_pair`) ; le master et son pitch pilotent le follower ; les latences internes Signalsmith et le couple maître → suiveur sont affichés dans l'UI.
 - Brake/start configurable (50–2 000 ms) : rampe de vitesse linéaire dans le worker, sliders par deck et bouton Stop qui freine avant l'arrêt.
 - Beatgrid éditable : premier temps détecté (`first_beat_seconds`), réglage du premier temps et du BPM, ancres multiples au temps courant, suppression d'ancre et tap tempo ; la phase de sync utilise la grille éditée.
 - Seek du décodeur sur demande (`PlaybackControl::request_seek`) avec handshake générationnel décodeur/worker qui vide le ring source et pré-roll STFT Signalsmith de 0,15 s (pour éviter le silence après reset) ; clic dans la waveform et tête de lecture suivant la position.
@@ -37,7 +37,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - Le seek UI, les hot cues, le Beat Jump, les boucles, le Loop Roll, le Slip et le Slicer passent par `PlaybackControl` ; la commande Seek du deck reste un placeholder. Le ring source est vidé au seek et le pré-roll STFT de 0,15 s évite le silence après reset, mais le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons (y compris au raccord de boucle). Le Slip utilise une horloge virtuelle UI et non les trames rendues par le worker.
 - Les hot cues sont persistés dans `seamless/hot_cues.tsv` (clé = chemin canonique de la piste) ; la migration SQLite et la validation réelle sur plusieurs redémarrages restent à faire en Phase 3.
-- Le sync de phase utilise une position audible estimée (position source moins la latence du ring de sortie et les latences Signalsmith) et n'intègre le correcteur PI que lorsque les deux platines jouent ; la latence du périphérique n'est pas mesurée et la dérive audio réelle < 1 ms sur 60 s reste à valider.
+- Le sync de phase utilise une position audible estimée (position source moins la latence du ring de sortie et les latences Signalsmith) et n'intègre le correcteur PI que lorsque les deux platines jouent ; les latences internes Signalsmith sont affichées dans l'UI mais la latence du périphérique n'est pas mesurée et la dérive audio réelle < 1 ms sur 60 s reste à valider.
 - Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.
 - La latence réelle, l'absence d'xrun sur 10 minutes, le rendu à 60 FPS et la précision BPM/tonalité sur un corpus réel doivent être mesurés sur matériel, conformément à [`docs/manual-tests.md`](docs/manual-tests.md).
 - ASIO nécessite le SDK Steinberg et n'est pas compilé par la CI par défaut.

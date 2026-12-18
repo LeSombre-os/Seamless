@@ -1068,6 +1068,14 @@ impl SeamlessApp {
                 deck.control.set_start_ms(deck.start_ms);
             }
         });
+        let (input_latency, output_latency) = deck.control.stretch_latency();
+        if input_latency > 0 || output_latency > 0 {
+            let total_frames = input_latency.saturating_add(output_latency);
+            let total_ms = total_frames as f32 * 1_000.0 / sample_rate.max(1) as f32;
+            ui.label(format!(
+                "Latence stretch ~{total_ms:.1} ms (entrée {input_latency} éch., sortie {output_latency} éch.)"
+            ));
+        }
 
         let bands = [EqBand::Low, EqBand::Mid, EqBand::High];
         for (band_index, band) in bands.into_iter().enumerate() {
@@ -1148,6 +1156,15 @@ impl SeamlessApp {
                 {
                     self.status = format!("Sync : {error}");
                 }
+            }
+            if let Some((master, follower)) = self.engine.sync_pair() {
+                ui.label(format!(
+                    "Sync : {} maître → {} suiveur",
+                    deck_name(master),
+                    deck_name(follower)
+                ));
+            } else {
+                ui.label("Sync : inactif");
             }
             let mut thru = self.engine.thru();
             if ui.checkbox(&mut thru, "Thru").changed() {
