@@ -9,6 +9,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
 - **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall (master + cue), décodage Symphonia, analyse BPM/tonalité/forme d'onde en streaming et interface egui. CI 8/8 verte sur le dernier commit ; les sorties matérielles et les objectifs de latence restent à valider manuellement.
 - **Phase 2 - Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable (premier temps, BPM, ancres, tap tempo), hot cues persistés dans un fichier de configuration, Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase (correcteur PI UI, BPM et sélection master Auto/A/B portés par le moteur via `SetTrackInfo`/`SetSync`). La persistance SQLite de la beatgrid reste à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
+- **Phase 3 — Bibliothèque, YouTube Music, Automix (en cours)** : socle SQLite versionné (`PRAGMA user_version`, migration v1 des tables de bibliothèque, hot cues, beatgrids, historique et réglages) via `rusqlite` 0.44.0 `bundled` (voir `docs/ADR-010-sqlite.md`), chemins de configuration OS ; le branchement de l'UI et l'import de la bibliothèque restent à faire.
 - Les phases 3 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
 
 ## Fonctionnalités Phase 1
@@ -48,7 +49,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 ## Stack
 
 - **Rust stable**, MSRV 1.95
-- `cpal`, `symphonia`, `signalsmith-stretch`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`
+- `cpal`, `symphonia`, `signalsmith-stretch`, `rusqlite` (SQLite `bundled`), `eframe`/`egui` (Glow), `rtrb`, `rustfft`
 - CI : GitHub Actions, matrice Ubuntu / macOS / Windows, `rustfmt`, `clippy`, sanitizers, Miri, couverture ≥ 60 % sur le code testable
 
 ## Démarrage

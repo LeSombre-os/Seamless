@@ -61,12 +61,13 @@ Les scénarios matériels restant à exécuter sont consignés dans [`manual-tes
 
 ## Phase 3 — Bibliothèque, YouTube Music, Automix
 
-**Statut : à venir**
+**Statut : en cours — socle SQLite versionné et migrations (hot cues/beatgrid UI encore sur TSV/non persistés en base)**
 
-- SQLite versionné + migrations, import massif parallèle, doublons, ID3v2.3/2.4, pochettes MusicBrainz/Cover Art Archive
-- Crates, playlists, smart playlists, drag & drop, tri multi-colonnes, recherche floue
-- Aide à la sélection BPM ±3 %, Camelot compatible, historique, automix fade/cut/tempo match
-- YouTube Music : OAuth 2.0, tokens chiffrés libsodium, recherche/playlists, `yt-dlp` sandboxé, cache AES-GCM, avertissement CGU
+- [x] SQLite versionné (`PRAGMA user_version`) et migration v1 (tables `tracks`, `tags`, `crates`, `crate_tracks`, `playlists`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`), feature Cargo `library`, chemins de configuration OS, `rusqlite` 0.44.0 `bundled` (MIT, voir `docs/ADR-010-sqlite.md`) — validé par tests unitaires et d'intégration (mémoire et fichier) ; branchement UI/migration TSV à faire.
+- [ ] Import massif parallèle, doublons, ID3v2.3/2.4, pochettes MusicBrainz/Cover Art Archive
+- [ ] Crates, playlists, smart playlists, drag & drop, tri multi-colonnes, recherche floue
+- [ ] Aide à la sélection BPM ±3 %, Camelot compatible, historique, automix fade/cut/tempo match
+- [ ] YouTube Music : OAuth 2.0, tokens chiffrés libsodium, recherche/playlists, `yt-dlp` sandboxé, cache AES-GCM, avertissement CGU
 - Critères : import 10k < 2 min, DB < 500 Mo, smart playlists correctes, automix 5 morceaux sans silence/clic, OAuth + recherche + lecture OK.
 
 ## Phase 4 — Effets, Sampler, Stems IA, 4 platines

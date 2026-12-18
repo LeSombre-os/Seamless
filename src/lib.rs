@@ -9,6 +9,9 @@ pub mod analysis;
 pub mod deck;
 pub mod dsp;
 
+#[cfg(feature = "library")]
+pub mod library;
+
 #[cfg(feature = "audio")]
 pub mod audio;
 

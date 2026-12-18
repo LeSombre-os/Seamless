@@ -461,6 +461,20 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : Loop Roll et Slip reviennent à la position virtuelle sans boucle résiduelle, Slicer découpe la région en 8 tranches momentanées et restaure la boucle précédente. Le wrap et les seeks passent par le handshake décodeur/worker (le stretch et l'historique sont réinitialisés, le ring de sortie peut rejouer ~85 ms d'anciens échantillons et un léger raccord est possible). **Statut : non exécuté matériellement ; tests unitaires `SlipClock`, `LoopRoll`, `slice_range` et tests d'intégration `loop_roll_release_resumes_at_virtual_target` et `slip_scratch_release_seeks_virtual_target` verts.**
 
+## Phase 3 — scénarios manuels (non validés)
+
+**Statut : en cours.** Le socle SQLite versionné (migration v1 et persistance hot cues par API) est couvert par tests unitaires ; l'UI des hot cues utilise encore le fichier TSV et l'import de la bibliothèque n'est pas encore branché. Les scénarios ci-dessous seront complétés avec chaque incrément.
+
+### MT-P3-01 — Socle SQLite versionné et migrations
+
+**Prérequis** : build avec la feature `library` (activée par `ui`/`app`), racine de configuration accessible en écriture.
+
+1. Ouvrir une base neuve via `Library::open` (répertoire de configuration OS, `seamless/seamless.db`) et vérifier `PRAGMA user_version` = 1 et la présence des tables `tracks`, `tags`, `crates`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`.
+2. Rouvrir la base et vérifier que la migration est idempotente ; forcer une version supérieure et vérifier le refus `SchemaTooRecent`.
+3. Enregistrer des hot cues avec un nom contenant des accents puis les recharger depuis une nouvelle connexion ; effacer/renommer un cue et vérifier la persistance.
+
+**Résultat attendu** : version de schéma à 1, tables créées, aucune erreur à la réouverture, hot cues restitués à l'identique et isolés par piste. **Statut : non exécuté manuellement ; tests unitaires `migration_creates_tables_and_is_idempotent`, `recent_schema_is_rejected`, `hot_cues_roundtrip_and_isolate_tracks` et `sqlite_library_persists_hot_cues_between_connections` (`tests/library.rs`) verts en mémoire et sur fichier temporaire.**
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
@@ -469,7 +483,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
 | Phase 2 - Précision et performance | MT-P2-01 à MT-P2-08 ci-dessus |
-| Phase 3 — Bibliothèque et streaming | Import massif SQLite, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
+| Phase 3 — Bibliothèque et streaming | MT-P3-01 ci-dessus (socle SQLite), puis import massif, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |
 | Phase 6 — Enregistrement, vidéo, broadcast | WAV/MP3/FLAC et cue, Icecast/Shoutcast, lecture vidéo et karaoké, synchronisation audio/vidéo ±1 frame |

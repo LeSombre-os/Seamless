@@ -123,7 +123,7 @@ L'analyse fournit `first_beat_seconds` (phase la plus probable de l'enveloppe d'
 
 ## Stockage
 
-- **SQLite** avec `user_version` et migrations versionnées : `tracks`, `tags`, `crates`, `crate_tracks`, `playlists`, `playlist_tracks`, `hot_cues`, `beatgrids`, `history`, `settings`. En Phase 2, les hot cues utilisent encore le fichier TSV `seamless/hot_cues.tsv` avant leur migration SQLite en Phase 3.
+- **SQLite** avec `user_version` et migrations versionnées : `tracks`, `tags`, `crates`, `crate_tracks`, `playlists`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`. Le socle vit dans `src/library/mod.rs` (feature Cargo `library`, `rusqlite` 0.44.0 `bundled`, ADR-010) : `Library::open` (répertoire de configuration OS, `seamless/seamless.db`), `open_in_memory`, `migrate` transactionnel idempotent avec refus d'une version plus récente, `save_hot_cues`/`load_hot_cues` par chemin de piste canonique ; aucune utilisation dans le callback audio. En Phase 2, l'UI des hot cues utilise encore le fichier TSV `seamless/hot_cues.tsv` avant sa migration SQLite en Phase 3.
 - Chemins via les répertoires standard de l'OS (`XDG_*`, `AppData`, `Library`) — jamais de chemin absolu hardcodé.
 - Écritures atomiques ; fichiers audio personnels toujours en lecture seule.
 - Cache YouTube chiffré AES-GCM, tokens OAuth chiffrés (libsodium).

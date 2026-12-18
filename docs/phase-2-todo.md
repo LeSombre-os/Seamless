@@ -1,10 +1,11 @@
 # Phase 2 — points à vérifier et choses à modifier
 
-> État au 2026-12-18, après les commits `9767ecf` à `c2e2ca2` et la revue
+> État au 2026-12-18, après les commits `9767ecf` à `bc6b261` et la revue
 > `docs/reviews/2026-12-18-phase-2.md` (plage `a519e92..eedee2e`).
 > Ce fichier recense ce qui **ne peut pas être validé ici** (matériel, écoute, corpus)
 > et les **limites/améliorations connues** du code Phase 2. Aucun de ces points ne doit
-> être coché sans preuve.
+> être coché sans preuve. Tous les points non vérifiables ici sont conservés ci-dessous
+> pour les phases suivantes.
 
 ## 1. Validations impossibles sans matériel ou corpus
 
@@ -86,3 +87,24 @@
 Les validations matérielles Phase 1 restent dans `docs/manual-tests.md`, section
 **« Reportés — validations matérielles de la Phase 1 »** : MT-P1-02, MT-P1-03,
 MT-P1-05, MT-P1-06, MT-P1-07, MT-P1-08.
+
+## 4. Vérifications automatisées effectuées le 2026-12-18
+
+- Commit `bc6b261` : CI GitHub Actions run **`50383789009`** — **success 8/8 jobs**
+  (Format, Tests Ubuntu/Windows/macOS, Coverage, Miri, ASan, TSan).
+- Validation locale sur `bc6b261` : `cargo fmt --all -- --check` OK ;
+  `cargo clippy --locked --all-targets --features audio,ui -- -D warnings` OK ;
+  `cargo test --locked --all-targets --features audio,ui` **125 verts**
+  (111 lib + 9 decode + 1 hot_cues + 3 no_alloc + 1 smoke) ;
+  `cargo test --locked --all-targets --no-default-features` **71 verts**
+  (69 lib + 1 hot_cues + 1 smoke) ;
+  `cargo build --locked --release --all-targets --features audio,ui` OK.
+- **Reste à vérifier plus tard** (impossible ici sans matériel/corpus ou différé) :
+  tous les points non cochés des sections 1 et 2 ci-dessus et les scénarios
+  `MT-P2-01` à `MT-P2-08` de `docs/manual-tests.md` non exécutés matériellement.
+  En particulier : écoute réelle Key Lock/brake/scratch, latence périphérique,
+  xruns 10 min, 60 FPS, ASIO/JACK, corpus réel, redémarrages multi-session, tests
+  deux decks simulés avec latence, et les mineurs P2-m2 à P2-m5 (dont P2-m4 chargement
+  silencieux des hot cues et P2-m5 `BeatGrid::set_first_beat`). La migration SQLite
+  des hot cues/beatgrid est engagée en Phase 3 (socle de base seulement ; l'UI utilise
+  encore le TSV).
