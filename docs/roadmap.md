@@ -72,14 +72,14 @@ Les scénarios matériels restant à exécuter sont consignés dans [`manual-tes
 
 ## Phase 4 — Effets, Sampler, Stems IA, 4 platines
 
-**Statut : en cours — 4.1 effets intégrés (3 effets/deck + 3 master, dry/wet) ; 4.2 sampler, 4.3 stems IA et 4.4 mode 4 platines à venir**
+**Statut : implémentation locale terminée (4.1 à 4.4) ; validations matérielles/CPU/SNR restant `[ ]` ; VST3/AU et Demucs ONNX différés (ADR-014/015)**
 
 - [x] 4.1 Sound Color FX (Filter, Noise, Jet, Space) et Beat FX BPM-sync (Echo, Delay, Reverb, Flanger, Phaser, Bitcrusher, Gate, Roll, Spiral, Trans) en Rust pur, préalloués : 15 types, 3 slots par deck + 3 slots master, réglage Qté/Mix (dry/wet), paramètres par atomiques, aucun allocation dans le callback, limiteur brickwall toujours dernier ; UI 3 slots/deck + 3 master. Tests DSP/moteur/`no_alloc` verts ; validations réelles (écoute, CPU < 5 %) à faire.
-- [ ] 4.1 VST3/AU sandboxé (non implémenté ; JUCE n'est pas sous licence MIT et nécessiterait un ADR/choix de licence).
-- [ ] 4.2 Sampler 16 pads × 8 banques, one-shot/loop/gate, routage Master + Cue, sync BPM, loop recorder (non implémenté).
-- [ ] 4.3 Stems IA temps réel Demucs v4 htdemucs ONNX Runtime (fenêtre 2 s / overlap 0.5 s, GPU ou CPU ≥ 1× temps réel, 4 bus, EQ/filtre/volume par stem, Stems EQ) (non implémenté).
-- [ ] 4.4 Mode 4 platines vue Pro (non implémenté).
-- Critères : [x] tests automatisés des 15 effets, chaînage et absence d'allocation dans le callback ; [ ] 3 effets/deck + 3 master CPU audio < 5 % mesuré sur matériel réel, [ ] stems ≥ 1× temps réel CPU, [ ] Stems EQ, [ ] 4 platines stables 30 min, [ ] écoute réelle sans clic/saturation/drop.
+- [ ] 4.1 VST3/AU sandboxé (non implémenté ; JUCE n'est pas sous licence MIT, ADR-015).
+- [x] 4.2 Sampler 16 pads × 8 banques (128 pads), One-shot/Loop/Gate, routage Master + Cue, sync BPM/phase, Loop Recorder deck/master → pad sans allocation ; tests unitaires, moteur et `no_alloc`.
+- [x] 4.3 Pipeline Stems OLA 2 s / overlap 0,5 s, 4 bus, EQ/filtre/gain par stem et Stems EQ ; séparateur abstrait et repli déterministe. [ ] Demucs v4 htdemucs ONNX Runtime non embarqué/validé (ADR-014).
+- [x] 4.4 Mode 4 platines vue Pro (moteur `DECK_COUNT=4`, cue configurable, volumes/EQ/filtres/effets par deck), tests moteur et `no_alloc`.
+- Critères : [x] tests automatisés effets, sampler, stems (OLA/mixeur), 4 platines et absence d'allocation ; [ ] CPU réel < 5 %, [ ] Demucs SNR > 40 dB et ≥ 1× temps réel, [ ] stabilité 4 platines 30 min, [ ] écoute réelle sans clic/saturation/drop.
 
 Détail et validations restantes : [`docs/phase-4-todo.md`](phase-4-todo.md).
 

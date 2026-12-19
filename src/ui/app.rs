@@ -11,7 +11,9 @@ use eframe::egui;
 use crate::analysis::{bpm_from_taps, AnalysisResult, BeatGrid};
 use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
-use crate::audio::engine::{Engine, EngineHandle};
+use crate::audio::engine::{CaptureSource, Engine, EngineHandle, DECK_COUNT};
+use crate::audio::sampler::{PadConfig, PadMode, SAMPLER_BANKS, SAMPLER_PADS};
+use crate::audio::stems::{StemKind, StemsMixer};
 use crate::audio::stretch::{self, StretchWorker};
 use crate::deck::{
     beat_jump_target, default_cue_store_path, load_hot_cues, phase_error, save_hot_cues,
@@ -35,6 +37,12 @@ fn loop_beats_label(beats: f32) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Starter,
+    Pro,
+}
+
 enum DeckAction {
     Load(usize, PathBuf),
     Play(usize),
@@ -45,6 +53,21 @@ enum DeckAction {
     SyncChanged,
     SaveCues(usize),
     SaveBeatgrid(usize),
+    SamplerTrigger {
+        bank: usize,
+        pad: usize,
+        config: PadConfig,
+    },
+    SamplerRelease {
+        bank: usize,
+        pad: usize,
+    },
+    SamplerCapture {
+        bank: usize,
+        pad: usize,
+        source: CaptureSource,
+        seconds: f32,
+    },
 }
 
 struct AnalysisMessage {
@@ -195,8 +218,19 @@ pub(crate) struct SeamlessApp {
     master_device: Option<String>,
     cue_device: Option<String>,
     sample_rate: u32,
-    decks: [DeckUi; 2],
-    load_paths: [String; 2],
+    view_mode: ViewMode,
+    decks: [DeckUi; DECK_COUNT],
+    load_paths: [String; DECK_COUNT],
+    sampler_bank: usize,
+    sampler_pad_mode: PadMode,
+    sampler_master: bool,
+    sampler_cue: bool,
+    sampler_sync_bpm: bool,
+    sampler_capture_pad: usize,
+    stems_mixer: StemsMixer,
+    stems_eq: bool,
+    stems_gain: [f32; 4],
+    stems_filter: [f32; 4],
     analysis_tx: Sender<AnalysisMessage>,
     analysis_rx: Receiver<AnalysisMessage>,
     analysis_generation: u64,
@@ -258,8 +292,19 @@ impl SeamlessApp {
             master_device: None,
             cue_device: None,
             sample_rate: 48_000,
-            decks: [DeckUi::new(), DeckUi::new()],
-            load_paths: [String::new(), String::new()],
+            view_mode: ViewMode::Starter,
+            decks: std::array::from_fn(|_| DeckUi::new()),
+            load_paths: std::array::from_fn(|_| String::new()),
+            sampler_bank: 0,
+            sampler_pad_mode: PadMode::OneShot,
+            sampler_master: true,
+            sampler_cue: false,
+            sampler_sync_bpm: true,
+            sampler_capture_pad: 0,
+            stems_mixer: StemsMixer::new(48_000.0),
+            stems_eq: true,
+            stems_gain: [1.0; 4],
+            stems_filter: [0.0; 4],
             analysis_tx,
             analysis_rx,
             analysis_generation: 0,
@@ -378,6 +423,7 @@ impl SeamlessApp {
     }
 
     fn load_deck(&mut self, index: usize, path: PathBuf) {
+        let index = index.min(DECK_COUNT - 1);
         if self.output.is_none() {
             self.decks[index].error = Some("démarrez d'abord la sortie audio".to_string());
             self.status = "Aucune sortie audio active".to_string();
@@ -674,6 +720,41 @@ impl SeamlessApp {
                         None => {}
                     }
                 }
+                DeckAction::SamplerTrigger { bank, pad, config } => {
+                    let result = self
+                        .engine
+                        .set_sampler_config(bank, pad, config)
+                        .and_then(|()| self.engine.trigger_sampler(bank, pad, 1.0));
+                    if let Err(error) = result {
+                        self.status = format!("Sampler : {error}");
+                    } else {
+                        self.status = format!("Sampler : pad {} / banque {}", pad + 1, bank + 1);
+                    }
+                }
+                DeckAction::SamplerRelease { bank, pad } => {
+                    if let Err(error) = self.engine.release_sampler(bank, pad) {
+                        self.status = format!("Sampler : {error}");
+                    }
+                }
+                DeckAction::SamplerCapture {
+                    bank,
+                    pad,
+                    source,
+                    seconds,
+                } => {
+                    let frames = (seconds.max(0.05) * self.sample_rate as f32) as usize;
+                    match self.engine.start_sampler_capture(bank, pad, source, frames) {
+                        Ok(()) => {
+                            self.status = format!(
+                                "Loop Recorder : pad {} / banque {} pendant {:.1} s",
+                                pad + 1,
+                                bank + 1,
+                                seconds.max(0.05)
+                            );
+                        }
+                        Err(error) => self.status = format!("Loop Recorder : {error}"),
+                    }
+                }
             }
         }
     }
@@ -919,6 +1000,9 @@ impl SeamlessApp {
             if ui.button("Démarrer la sortie").clicked() {
                 *start_requested = true;
             }
+            ui.separator();
+            ui.selectable_value(&mut self.view_mode, ViewMode::Starter, "Starter 2");
+            ui.selectable_value(&mut self.view_mode, ViewMode::Pro, "Pro 4");
             ui.separator();
             ui.label(format!("{:.0} FPS", self.fps));
             ui.label(format!("xruns {}", self.engine.xruns()));
@@ -1546,6 +1630,33 @@ impl SeamlessApp {
             {
                 self.engine.set_master_volume(master);
             }
+            let mut cue_deck = self.engine.cue_deck();
+            egui::ComboBox::from_id_salt("cue-deck")
+                .selected_text(format!("Cue {}", deck_name(cue_deck)))
+                .show_ui(ui, |ui| {
+                    for deck in 0..DECK_COUNT {
+                        ui.selectable_value(
+                            &mut cue_deck,
+                            deck,
+                            format!("Cue {}", deck_name(deck)),
+                        );
+                    }
+                });
+            if cue_deck != self.engine.cue_deck() {
+                self.engine.set_cue_deck(cue_deck);
+            }
+            for deck in 0..DECK_COUNT {
+                let mut volume = self.engine.deck_volume(deck);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut volume, 0.0..=2.0)
+                            .text(format!("Vol {}", deck_name(deck))),
+                    )
+                    .changed()
+                {
+                    self.engine.set_deck_volume(deck, volume);
+                }
+            }
         });
         let meters = self.engine.meters();
         ui.horizontal_wrapped(|ui| {
@@ -1601,6 +1712,116 @@ impl SeamlessApp {
             ui.label(format!("Erreurs device {}", self.engine.device_errors()));
         });
     }
+
+    fn sampler_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<DeckAction>) {
+        ui.horizontal(|ui| {
+            ui.label("Banque");
+            for bank in 0..SAMPLER_BANKS {
+                ui.selectable_value(&mut self.sampler_bank, bank, format!("{}", bank + 1));
+            }
+        });
+        ui.horizontal(|ui| {
+            for mode in PadMode::ALL {
+                ui.selectable_value(&mut self.sampler_pad_mode, mode, mode.label());
+            }
+            ui.checkbox(&mut self.sampler_master, "Master");
+            ui.checkbox(&mut self.sampler_cue, "Cue");
+            ui.checkbox(&mut self.sampler_sync_bpm, "Sync BPM");
+        });
+        let config = PadConfig {
+            mode: self.sampler_pad_mode,
+            volume: 1.0,
+            master: self.sampler_master,
+            cue: self.sampler_cue,
+            sync_bpm: self.sampler_sync_bpm,
+        };
+        ui.horizontal_wrapped(|ui| {
+            for pad in 0..SAMPLER_PADS {
+                let response = ui.button(format!("Pad {:02}", pad + 1));
+                if response.clicked() {
+                    actions.push(DeckAction::SamplerTrigger {
+                        bank: self.sampler_bank,
+                        pad,
+                        config,
+                    });
+                }
+                if response.secondary_clicked() {
+                    actions.push(DeckAction::SamplerRelease {
+                        bank: self.sampler_bank,
+                        pad,
+                    });
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Loop Recorder Deck A →");
+            egui::ComboBox::from_id_salt("sampler-capture-pad")
+                .selected_text(format!("Pad {}", self.sampler_capture_pad + 1))
+                .show_ui(ui, |ui| {
+                    for pad in 0..SAMPLER_PADS {
+                        ui.selectable_value(
+                            &mut self.sampler_capture_pad,
+                            pad,
+                            format!("Pad {}", pad + 1),
+                        );
+                    }
+                });
+            if ui.button("Capturer 2 s").clicked() {
+                actions.push(DeckAction::SamplerCapture {
+                    bank: self.sampler_bank,
+                    pad: self.sampler_capture_pad,
+                    source: CaptureSource::Deck(0),
+                    seconds: 2.0,
+                });
+            }
+            ui.label("Clic gauche : trigger · clic droit : release Gate");
+        });
+        ui.label(
+            egui::RichText::new(
+                "Routage Master/Cue, sync BPM et phase ; chargement de samples via l'API moteur. \
+                 Enregistrement sans allocation dans le callback.",
+            )
+            .small()
+            .weak(),
+        );
+    }
+
+    fn stems_panel(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(
+            &mut self.stems_eq,
+            "Stems EQ (EQ 3 bandes + filtre par stem)",
+        );
+        self.stems_mixer.set_stems_eq(self.stems_eq);
+        for (index, stem) in StemKind::ALL.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(stem.label());
+                let mut gain = self.stems_gain[index];
+                if ui
+                    .add(egui::Slider::new(&mut gain, 0.0..=2.0).text("Gain"))
+                    .changed()
+                {
+                    self.stems_gain[index] = gain;
+                    self.stems_mixer.set_stem_gain(*stem, gain);
+                }
+                let mut filter = self.stems_filter[index];
+                if ui
+                    .add(egui::Slider::new(&mut filter, -1.0..=1.0).text("Filtre"))
+                    .changed()
+                {
+                    self.stems_filter[index] = filter;
+                    self.stems_mixer.set_stem_filter(*stem, filter, 0.3);
+                }
+            });
+        }
+        ui.label(
+            egui::RichText::new(
+                "Pipeline OLA 2 s / overlap 0,5 s et mixage 4 bus prêts. Séparateur Demucs \
+                 ONNX Runtime non embarqué (modèle Git LFS/validation SNR et temps réel à faire).",
+            )
+            .small()
+            .weak(),
+        );
+    }
 }
 
 impl eframe::App for SeamlessApp {
@@ -1647,8 +1868,46 @@ impl eframe::App for SeamlessApp {
                     );
                 }
             });
+            if self.view_mode == ViewMode::Pro {
+                ui.separator();
+                ui.columns(2, |columns| {
+                    {
+                        let deck = &mut self.decks[2];
+                        let load_path = &mut self.load_paths[2];
+                        Self::deck_panel(
+                            &mut columns[0],
+                            2,
+                            deck,
+                            load_path,
+                            &self.engine,
+                            &mut actions,
+                            self.sample_rate,
+                        );
+                    }
+                    {
+                        let deck = &mut self.decks[3];
+                        let load_path = &mut self.load_paths[3];
+                        Self::deck_panel(
+                            &mut columns[1],
+                            3,
+                            deck,
+                            load_path,
+                            &self.engine,
+                            &mut actions,
+                            self.sample_rate,
+                        );
+                    }
+                });
+            }
             ui.separator();
             self.mixer_bar(ui);
+            ui.separator();
+            egui::CollapsingHeader::new("Sampler")
+                .default_open(false)
+                .show(ui, |ui| self.sampler_panel(ui, &mut actions));
+            egui::CollapsingHeader::new("Stems")
+                .default_open(false)
+                .show(ui, |ui| self.stems_panel(ui));
             ui.separator();
             egui::CollapsingHeader::new("Bibliothèque")
                 .default_open(false)
@@ -1657,10 +1916,10 @@ impl eframe::App for SeamlessApp {
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 4 : 3 effets par deck et 3 effets master (filtre, bruit, Jet/Space, écho/delay, \
-                     réverbération, flanger, phaser, bitcrusher, gate, roll, spiral, trans), dry/wet, \
-                     limiteur brickwall toujours dernier. Sampler, stems IA et 4 platines à venir ; \
-                     validations matérielles/CPU restent à faire. Déposez un fichier audio ou saisissez un chemin.",
+                    "Phase 4 : effets par deck/master, sampler 8 banques × 16 pads, pipeline Stems \
+                     (OLA 2 s / 0,5 s, mixage EQ/filtre par stem ; Demucs ONNX non embarqué), vue Pro \
+                     4 platines. Limiteur brickwall toujours dernier ; validations matérielles, CPU, \
+                     SNR et Demucs réel restent à faire.",
                 )
                 .small()
                 .weak(),
@@ -1683,7 +1942,11 @@ impl eframe::App for SeamlessApp {
         let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
-            let index = if self.decks[0].path.is_none() { 0 } else { 1 };
+            let index = self
+                .decks
+                .iter()
+                .position(|deck| deck.path.is_none())
+                .unwrap_or(0);
             self.load_deck(index, path);
         }
     }
@@ -1698,10 +1961,11 @@ impl Drop for SeamlessApp {
 }
 
 fn deck_name(index: usize) -> &'static str {
-    if index == 0 {
-        "A"
-    } else {
-        "B"
+    match index {
+        0 => "A",
+        1 => "B",
+        2 => "C",
+        _ => "D",
     }
 }
 

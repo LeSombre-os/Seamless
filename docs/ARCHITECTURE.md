@@ -162,3 +162,12 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms) → MasterDevice
 - `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, sanitizers, Miri.
 - Les sanitizers utilisent `--no-default-features --features audio` (moteur, décodage, callbacks, worker Signalsmith) ; Miri reste sur `--no-default-features` car cpal/eframe/Signalsmith reposent sur des FFI non supportées. Les jobs qui compilent `audio` installent `clang` et `libclang-dev` (bindgen).
 - Couverture ≥ 60 % sur `audio/` et `analysis/` à partir de la Phase 1 : mesurée à ≈ 73,4 % pour `audio/` et > 95 % pour `analysis/` ; le job CI `Coverage` vérifie le seuil global testable. ASIO/JACK et le matériel réel relèvent des tests manuels.
+
+## Flux audio Phase 4 (sampler, stems, 4 platines)
+
+- Le moteur gere `DECK_COUNT = 4` (A/B/C/D). Le crossfader et la sync restent sur A/B ; C/D sont mixees par leur volume et le cue est selectionnable (`EngineShared::cue_deck`). Chaque deck possede EQ 3 bandes, filtre bipolaire, 3 slots d'effets et publie underruns/lecture/track BPM.
+- Le sampler prealloue 128 pads (8 banques x 16), avec modes One-shot/Loop/Gate, routage Master/Cue et sync BPM/phase (`master_beat_phase`). Les commandes `EngineCommand` transferent samples et captures par `Arc<SamplerSample>` ; les anciens samples sont retires vers l'UI via un ring dedie (`EngineHandle::drain_retired`), jamais liberes dans le callback.
+- Le Loop Recorder cree un `Arc<SamplerSample>` cote UI et le remplit via `Arc::get_mut` dans le callback (`CaptureSource::Deck` post-effets ou `Master` post-limiteur) sans allocation.
+- Les Stems (`src/audio/stems.rs`) fournissent le fenetrage OLA 2 s / overlap 0,5 s, 4 bus et `StemsMixer` prealloue (EQ/filtre/gain par stem, mode Stems EQ). Le separateur est un trait ; le repli deterministe sert aux tests. Demucs ONNX Runtime n'est pas embarque (ADR-014).
+- Ordre du callback par bloc : rendu des 4 decks -> EQ -> filtre -> effets deck -> mixage A/B + C/D + volume master -> sampler -> effets master -> limiteur master -> cue limiter. Le limiteur master reste toujours le dernier etage.
+- `tests/no_alloc.rs` couvre le rendu avec effets actifs et sampler actif.

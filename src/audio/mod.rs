@@ -1,7 +1,9 @@
-//! Moteur audio, décodage et backends de sortie.
+﻿//! Moteur audio, décodage et backends de sortie.
 
 pub mod backend;
 pub mod decode;
 pub mod engine;
+pub mod sampler;
 pub mod scratch;
+pub mod stems;
 pub mod stretch;

@@ -39,38 +39,56 @@
   effets, reprise propre, compteurs xruns/erreurs cohérents.
 - [ ] **Stabilité en charge** : session prolongée avec effets actifs, absence de
   dérive/glitch (durée à préciser avec le test matériel).
-- [ ] **VST3/AU sandboxé** : non implémenté ; nécessite un ADR et un choix de
-  licence compatible avec la règle MIT (JUCE n'est pas MIT).
+- [ ] **VST3/AU sandboxé** : non implémenté ; choix de licence compatible MIT
+  et ADR-015 requis (JUCE n'est pas MIT).
 
-## 3. 4.2 Sampler — non implémenté
+## 3. 4.2 Sampler — fait localement (automatisé)
 
-- [ ] 16 pads × 8 banques, modes one-shot/loop/gate.
-- [ ] Routage Master + Cue, synchronisation BPM/phase, loop recorder deck → pad.
-- [ ] Tests unitaires + intégration + scénario manuel dédié.
+- [x] 16 pads × 8 banques (128 pads) préalloués dans `src/audio/sampler.rs`,
+  modes One-shot/Loop/Gate, vélocité, gain et routage Master/Cue.
+- [x] Synchronisation BPM et alignement de phase au déclenchement ; boucle
+  enveloppée, relâchement Gate avec rampe.
+- [x] Loop Recorder deck/master → pad intégré au moteur (`CaptureSource`,
+  `EngineHandle::start_sampler_capture`) sans allocation dans le callback.
+- [x] UI : sélection de banque, mode, routage, sync, 16 pads, capture 2 s.
+- [x] Tests unitaires sampler, tests moteur (routage, capture Deck/Master,
+  phase) et `tests/no_alloc.rs` avec sampler actif.
+- [ ] Validation réelle : déclenchement synchronisé à l'écoute sur matériel,
+  latence perçue et absence de clic sur les 128 pads.
 
-## 4. 4.3 Stems IA — non implémenté
+## 4. 4.3 Stems — pipeline local fait, Demucs ONNX différé
 
-- [ ] Intégration Demucs v4 `htdemucs` via ONNX Runtime (dépendance externe et
-  modèles à documenter par ADR, modèles lourds via Git LFS).
-- [ ] Fenêtre 2 s / overlap 0,5 s, 4 bus Vocals/Drums/Bass/Other, GPU sinon CPU
-  ≥ 1× temps réel.
-- [ ] EQ/filtre/volume par stem et Stems EQ.
+- [x] Pipeline OLA 2 s / overlap 0,5 s (`separate_stems_track`), 4 bus
+  Vocals/Drums/Bass/Other et validation des buffers.
+- [x] Trait `StemSeparator`, séparateur déterministe de repli
+  (`BandSplitSeparator`), test de reconstruction identité SNR > 40 dB sur 3 s.
+- [x] `StemsMixer` préalloué : gain, EQ 3 bandes, filtre bipolaire par stem et
+  mode Stems EQ, sans allocation dans `process_stereo` ; panneau UI Stems.
+- [ ] Intégration Demucs v4 `htdemucs` via ONNX Runtime : non embarquée
+  (dépendance native, modèle Git LFS) — ADR-014.
 - [ ] Validation réelle : séparation 30 s avec SNR > 40 dB, débit ≥ 1× temps
-  réel CPU, écoute.
+  réel CPU/GPU, écoute.
 
-## 5. 4.4 Mode 4 platines — non implémenté
+## 5. 4.4 Mode 4 platines — fait localement (automatisé)
 
-- [ ] Vue Pro 4 platines, EQ/filtres par deck, mixage et routage associés.
-- [ ] Tests et validation réelle : stabilité 30 min avec 4 platines.
+- [x] Moteur généralisé à `DECK_COUNT = 4` (A/B/C/D) : volume, EQ, filtre,
+  effets, underruns et track BPM par deck ; crossfader A/B inchangé, C/D mixés
+  par volume, cue configurable (`set_cue_deck`).
+- [x] UI vue Starter 2 / Pro 4, 4 panneaux de deck et volumes/cue dans le
+  mixeur ; sync A/B conservée.
+- [x] Tests moteur 4 platines (C audible, cue C, filtre/effet C, limiteur
+  dernier) et `no_alloc`.
+- [ ] Validation réelle : stabilité 30 min avec 4 platines en charge, écoute
+  sans clic/xrun.
 
 ## 6. Critères d'acceptation Phase 4
 
 - [x] Tests automatisés des effets, du chaînage et du limiteur dernier.
-- [x] Absence d'allocation dans le callback avec effets actifs (test `no_alloc`).
+- [x] Absence d'allocation dans le callback avec effets et sampler actifs.
 - [ ] 3 effets/deck + 3 master : CPU audio < 5 % mesuré sur matériel réel.
-- [ ] Stems ≥ 1× temps réel CPU et SNR > 40 dB sur 30 s.
-- [ ] Stems EQ fonctionnel.
-- [ ] 4 platines stables 30 min.
+- [ ] Stems ≥ 1× temps réel CPU/GPU et SNR > 40 dB sur 30 s (Demucs réel).
+- [x] Stems EQ fonctionnel (test automatisé du mixeur).
+- [ ] 4 platines stables 30 min (matériel réel).
 - [ ] CI verte sur le commit poussé (à vérifier après push).
 
 ## 7. Reporté des phases précédentes (voir `docs/phase-2-todo.md` §5)

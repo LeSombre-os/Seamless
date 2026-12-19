@@ -156,3 +156,42 @@ fn engine_render_with_stretch_worker_does_not_allocate() {
         "le callback audio a désalloué avec le stretch"
     );
 }
+
+#[test]
+fn engine_render_with_active_sampler_does_not_allocate() {
+    use seamless::audio::sampler::{PadConfig, PadMode, SamplerSample};
+
+    let (mut engine, mut handle) = Engine::new(48_000.0);
+    let sample = Arc::new(SamplerSample::from_mono(
+        48_000,
+        Some(120.0),
+        &vec![0.1; 4_096],
+    ));
+    handle
+        .set_sampler_sample(0, 0, Some(sample))
+        .expect("sample");
+    handle
+        .set_sampler_config(
+            0,
+            0,
+            PadConfig {
+                mode: PadMode::Loop,
+                ..PadConfig::default()
+            },
+        )
+        .expect("config");
+    handle.trigger_sampler(0, 0, 1.0).expect("trigger");
+    let mut master = vec![0.0_f32; 512];
+    let mut cue = vec![0.0_f32; 512];
+    engine.render(&mut master, &mut cue);
+    start_measure();
+    for _ in 0..100 {
+        engine.render(&mut master, &mut cue);
+    }
+    let (allocations, deallocations) = stop_measure();
+    assert_eq!(allocations, 0, "le callback audio a alloue avec le sampler");
+    assert_eq!(
+        deallocations, 0,
+        "le callback audio a desalloue avec le sampler"
+    );
+}

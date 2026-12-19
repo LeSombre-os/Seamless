@@ -43,19 +43,22 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - Aide à la sélection BPM ±3 %/Camelot compatible, historique et plan automix fade/cut/tempo match.
 - YouTube Music : OAuth PKCE, tokens XSalsa20Poly1305, cache AES-256-GCM, recherche/playlists, `yt-dlp` sans shell derrière un runner mocké, avertissement CGU dans l'UI.
 
-## Fonctionnalités Phase 4 (4.1 effets, en cours)
+## Fonctionnalités Phase 4 (implémentation locale terminée)
 
 - 15 effets internes préalloués : Sound Color FX Filter, Noise, Jet, Space ; Beat FX Echo, Delay, Reverb, Flanger, Phaser, Bitcrusher, Gate, Roll, Spiral, Trans (plus Bypass).
 - Chaîne de 3 slots par deck et de 3 slots master (`EffectChain<3>`), réglage Qté (amount) et Mix (dry/wet) par slot, effets rythmiques synchronisés au BPM du deck.
 - Ordre du callback : EQ 3 bandes → filtre bipolaire → effets du deck → mixage/crossfader ; effets master après le mixage puis limiteur brickwall toujours dernier ; cue B prélevé après les effets du deck.
 - Paramètres exposés par atomiques (`EngineHandle::set_deck_effect`/`set_master_effect`), buffers et états alloués à la construction, aucun allocation/log/I/O dans le callback (test `engine_render_with_active_effects_does_not_allocate`).
-- UI : 3 combos + sliders Qté/Mix par deck et pour le master.
-- Limites : VST3/AU non implémentés, 4.2 sampler / 4.3 stems / 4.4 4 platines à venir, validations réelles CPU/écoute à faire.
+- UI : 3 combos + sliders Qté/Mix par deck et pour le master ; vue Starter 2 / Pro 4 platines, volumes et cue configurables.
+- Sampler (`src/audio/sampler.rs`) : 16 pads × 8 banques préalloués, modes One-shot/Loop/Gate, routage Master/Cue, sync BPM et phase, Loop Recorder deck/master → pad sans allocation dans le callback ; panneau UI Sampler.
+- Stems (`src/audio/stems.rs`) : pipeline OLA 2 s / overlap 0,5 s, 4 bus Vocals/Drums/Bass/Other, EQ 3 bandes, filtre et gain par stem, mode Stems EQ ; séparateur abstrait et repli déterministe.
+- Moteur 4 platines (`DECK_COUNT = 4`) : EQ, filtres, effets, volume et underruns par deck ; crossfader A/B inchangé, C/D mixés par volume, cue sélectionnable.
+- Limites : VST3/AU et Demucs ONNX non embarqués (ADR-014/015), validations réelles CPU/écoute/SNR/stabilité à faire.
 
 ## Limites connues des Phases 1 à 4
 
 - Phase 4.1 : seuls les 15 effets internes sont disponibles ; l'hôte VST3/AU sandboxé n'est pas implémenté et aucun effet n'a été validé à l'écoute sur matériel réel. Le CPU audio avec 3 effets/deck + 3 master (< 5 % visé), l'absence de clic/saturation à l'écoute et la stabilité en charge restent à mesurer (MT-P4-01). Les effets sont appliqués par blocs dans le callback avec des buffers préalloués, sans I/O ni allocation.
-- Phase 4.2 à 4.4 : sampler 16 pads × 8 banques, stems IA Demucs ONNX et mode 4 platines ne sont pas encore implémentés.
+- Phase 4.2 à 4.4 : sampler, pipeline/mixeur Stems et vue Pro 4 platines sont implémentés et couverts par tests unitaires/moteur/`no_alloc` ; le séparateur neuronal Demucs v4 htdemucs ONNX Runtime et l'hôte VST3/AU ne sont pas embarqués. Les validations réelles (SNR > 40 dB sur 30 s, ≥ 1× temps réel, stabilité 4 platines 30 min, CPU < 5 %, écoute) restent `[ ]` (MT-P4-02 à MT-P4-04, ADR-014/015).
 
 - Le seek UI, les hot cues, le Beat Jump, les boucles, le Loop Roll, le Slip et le Slicer passent par `PlaybackControl` ; la commande Seek du deck reste un placeholder. Le ring source est vidé au seek et le pré-roll STFT de 0,15 s évite le silence après reset, mais le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons (y compris au raccord de boucle). Le Slip utilise une horloge virtuelle UI et non les trames rendues par le worker.
 - Les hot cues et la beatgrid sont persistés en SQLite (`seamless/seamless.db`) ; l'ancien TSV est importé une fois puis conservé en fallback si la base est indisponible. La validation matérielle multi-redémarrages reste à faire.

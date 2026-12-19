@@ -524,7 +524,7 @@ La Phase 1 est validée lorsque :
 
 ## Phase 4 — effets (4.1 implémenté, validations réelles non exécutées)
 
-**Statut : validations automatisées vertes ; scénarios réels ci-dessous non exécutés** (matériel audio et mesure CPU requis). Les 15 effets internes, le chaînage 3 slots/deck + 3 master et l'UI sont branchés ; VST3/AU, le sampler 4.2, les stems IA 4.3 et le mode 4 platines 4.4 ne sont pas implémentés.
+**Statut : validations automatisées vertes ; scénarios réels ci-dessous non exécutés** (matériel audio et mesure CPU requis). Les 15 effets internes, le chaînage 3 slots/deck + 3 master, le sampler 4.2, le pipeline Stems 4.3 et la vue Pro 4 platines 4.4 sont branchés ; VST3/AU et le séparateur Demucs ONNX restent différés (ADR-014/015).
 
 ### MT-P4-01 — Effets deck et master : écoute, dry/wet, limiteur et CPU
 
@@ -539,6 +539,38 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : les 15 effets et le chaînage réagissent de façon audible et contrôlée, sans clic/saturation/drop, limiteur toujours dernier, CPU audio < 5 %. **Statut : non exécuté manuellement ; tests unitaires DSP, tests moteur et test `no_alloc` verts en local (voir `docs/reviews/2026-12-19-phase-4-effets.md`).**
 
+### MT-P4-02 — Sampler 16 pads × 8 banques, sync BPM et Loop Recorder
+
+**Prérequis** : sortie audio active, morceau à 120 BPM sur le deck A, samples chargés via l'API moteur.
+
+1. Choisir une banque, un mode One-shot/Loop/Gate, le routage Master/Cue et la synchro BPM ; déclencher les 16 pads à différents moments : le One-shot s'arrête seul, le Loop boucle, le Gate s'arrête au relâchement (clic droit), le curseur Cue n'est audible que routé Cue.
+2. Régler le tempo du deck A et vérifier que le pad synchronisé suit le BPM maître et démarre aligné sur la phase de beat.
+3. Lancer « Capturer 2 s » (Loop Recorder Deck A → pad), laisser la capture se terminer, puis déclencher le pad : le loop capturé est audible sans clic.
+4. Tests automatisés : sampler, moteur (capture Deck/Master, routage, phase) et `no_alloc` avec sampler actif.
+
+**Statut : non exécuté manuellement ; tests unitaires et moteur verts en local.**
+
+### MT-P4-03 — Stems : pipeline OLA, mixage EQ/filtre et Stems EQ
+
+**Prérequis** : stems 4 bus générés par le séparateur disponible ; sortie audio ou analyse hors ligne.
+
+1. Séparer 30 s de musique avec Demucs v4 htdemucs ONNX Runtime (GPU si disponible, sinon CPU) : mesurer SNR > 40 dB par rapport à la référence et vérifier un débit ≥ 1× temps réel.
+2. Régler gain, EQ 3 bandes et filtre par stem (Vocals, Drums, Bass, Other), activer/désactiver Stems EQ : vérifier l'effet audible et l'absence de clic.
+3. Tests automatisés : reconstruction OLA synthétique > 40 dB, 4 bus non silencieux, mixeur EQ/gain/bypass.
+
+**Statut : pipeline et mixeur testés localement ; Demucs ONNX et mesures réelles non exécutés (ADR-014).**
+
+### MT-P4-04 — Vue Pro quatre platines, EQ/filtres et stabilité
+
+**Prérequis** : 4 morceaux chargés sur A/B/C/D, sortie multi-canaux ou master + cue.
+
+1. Passer en vue « Pro 4 », charger A/B/C/D, régler volumes, EQ, filtres et effets par deck : C/D restent audibles indépendamment du crossfader A/B, le cue suit la platine sélectionnée.
+2. Vérifier que le limiteur brickwall reste le dernier étage sur le master avec volume et effets élevés.
+3. Laisser tourner 4 platines en charge 30 min : aucun xrun, clic, désynchronisation ou dérive mémoire.
+4. Tests automatisés : moteur 4 decks, cue C, filtre/effet C, limiteur, `no_alloc`.
+
+**Statut : tests automatisés verts ; validation matérielle 30 min non exécutée.**
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
@@ -548,6 +580,6 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
 | Phase 2 - Précision et performance | MT-P2-01 à MT-P2-08 ci-dessus |
 | Phase 3 — Bibliothèque et streaming | Scénarios MT-P3-01 à MT-P3-05 ci-dessus |
-| Phase 4 — Effets, sampler, stems | MT-P4-01 effets ci-dessus ; scénarios sampler 16 pads, séparation Demucs/EQ stems et mode 4 platines à rédiger lors de leur implémentation (non implémentés) |
+| Phase 4 — Effets, sampler, stems | MT-P4-01 à MT-P4-04 ci-dessus ; validations réelles (CPU, écoute, SNR Demucs, stabilité 30 min) à exécuter sur matériel |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |
 | Phase 6 — Enregistrement, vidéo, broadcast | WAV/MP3/FLAC et cue, Icecast/Shoutcast, lecture vidéo et karaoké, synchronisation audio/vidéo ±1 frame |

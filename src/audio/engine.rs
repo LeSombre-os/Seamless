@@ -1,16 +1,30 @@
-//! Moteur de mixage deux platines, paramètres atomiques et limiteur master.
+//! Moteur audio quatre platines, sampler, paramètres atomiques et limiteur master.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::audio::sampler::{PadConfig, Sampler, SamplerSample, SAMPLER_PADS, SAMPLER_TOTAL_PADS};
 use crate::deck::{sync_deck_pair, Deck};
 use crate::dsp::effects::{EffectChain, EffectKind, EFFECT_SLOTS};
 use crate::dsp::{gains, BipolarFilter, CrossfaderCurve, EqBand, Limiter, Meter, ThreeBandEq};
 
+/// Nombre de platines gérées par le moteur.
+pub const DECK_COUNT: usize = 4;
 const MAX_BLOCK: usize = 2048;
 const RETIRE_CAPACITY: usize = 64;
+/// Durée maximale d'un enregistrement Loop Recorder en secondes.
+pub const MAX_CAPTURE_SECONDS: usize = 30;
+
+/// Source enregistrée par le Loop Recorder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSource {
+    /// Sortie post-effets d'une platine (`0..4`).
+    Deck(usize),
+    /// Sortie master post-limiteur.
+    Master,
+}
 
 /// Erreur de communication avec le moteur audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,9 +41,9 @@ impl std::error::Error for CommandError {}
 /// Commande envoyée du fil UI vers le callback audio.
 #[derive(Debug)]
 pub enum EngineCommand {
-    /// Branche une source audio sur une platine (`0` ou `1`).
+    /// Branche une source audio sur une platine (`0..4`).
     Attach {
-        /// Index de la platine (0 ou 1).
+        /// Index de la platine (`0..4`).
         deck: usize,
         /// Consommateur du ring buffer de décodage.
         consumer: Consumer<f32>,
@@ -56,12 +70,47 @@ pub enum EngineCommand {
         /// Tempo en BPM.
         bpm: Option<f32>,
     },
-    /// Met à jour les demandes de sync et le maître (`0` auto, `1` A, `2` B).
+    /// Met à jour les demandes de sync A/B et le maître (`0` auto, `1` A, `2` B).
     SetSync {
-        /// Sync actif par platine.
+        /// Sync actif par platine A/B.
         sync: [bool; 2],
         /// Mode de maître.
         master: u8,
+    },
+    /// Assigne ou retire le sample d'un pad (`index` global `0..128`).
+    SetSamplerSample {
+        /// Index global du pad.
+        index: usize,
+        /// Sample préalloué (ou `None` pour vider le pad).
+        sample: Option<Arc<SamplerSample>>,
+    },
+    /// Configure un pad du sampler.
+    SetSamplerConfig {
+        /// Index global du pad.
+        index: usize,
+        /// Configuration bornée.
+        config: PadConfig,
+    },
+    /// Déclenche un pad.
+    TriggerSampler {
+        /// Index global du pad.
+        index: usize,
+        /// Vélocité linéaire.
+        velocity: f32,
+    },
+    /// Relâche un pad Gate.
+    ReleaseSampler {
+        /// Index global du pad.
+        index: usize,
+    },
+    /// Démarre un enregistrement Loop Recorder vers un pad.
+    StartSamplerCapture {
+        /// Index global du pad cible.
+        index: usize,
+        /// Source capturée.
+        source: CaptureSource,
+        /// Sample préalloué à remplir par le callback.
+        sample: Arc<SamplerSample>,
     },
 }
 
@@ -87,25 +136,28 @@ pub struct EngineShared {
     crossfader_curve: AtomicU8,
     thru: AtomicU8,
     master_volume: AtomicU32,
-    deck_volume: [AtomicU32; 2],
-    eq_gain_db: [[AtomicU32; 3]; 2],
-    filter_knob: [AtomicU32; 2],
-    filter_resonance: [AtomicU32; 2],
-    deck_effect_kind: [[AtomicU8; EFFECT_SLOTS]; 2],
-    deck_effect_amount: [[AtomicU32; EFFECT_SLOTS]; 2],
-    deck_effect_mix: [[AtomicU32; EFFECT_SLOTS]; 2],
+    deck_volume: [AtomicU32; DECK_COUNT],
+    eq_gain_db: [[AtomicU32; 3]; DECK_COUNT],
+    filter_knob: [AtomicU32; DECK_COUNT],
+    filter_resonance: [AtomicU32; DECK_COUNT],
+    deck_effect_kind: [[AtomicU8; EFFECT_SLOTS]; DECK_COUNT],
+    deck_effect_amount: [[AtomicU32; EFFECT_SLOTS]; DECK_COUNT],
+    deck_effect_mix: [[AtomicU32; EFFECT_SLOTS]; DECK_COUNT],
     master_effect_kind: [AtomicU8; EFFECT_SLOTS],
     master_effect_amount: [AtomicU32; EFFECT_SLOTS],
     master_effect_mix: [AtomicU32; EFFECT_SLOTS],
+    cue_deck: AtomicU8,
+    master_beat_phase: AtomicU32,
+    sampler_recording: AtomicBool,
     master_peak: AtomicU32,
     master_rms: AtomicU32,
     cue_peak: AtomicU32,
     cue_rms: AtomicU32,
     limiter_gain: AtomicU32,
     xruns: AtomicU64,
-    deck_underruns: [AtomicU64; 2],
-    deck_playing: [AtomicBool; 2],
-    track_bpm: [AtomicU32; 2],
+    deck_underruns: [AtomicU64; DECK_COUNT],
+    deck_playing: [AtomicBool; DECK_COUNT],
+    track_bpm: [AtomicU32; DECK_COUNT],
     sync_enabled: [AtomicBool; 2],
     sync_master: AtomicU8,
     cue_overflows: AtomicU64,
@@ -120,47 +172,38 @@ impl EngineShared {
             crossfader_curve: AtomicU8::new(CrossfaderCurve::Smooth.as_index()),
             thru: AtomicU8::new(0),
             master_volume: AtomicU32::new(1.0_f32.to_bits()),
-            deck_volume: [
-                AtomicU32::new(1.0_f32.to_bits()),
-                AtomicU32::new(1.0_f32.to_bits()),
-            ],
-            eq_gain_db: [
-                [const { AtomicU32::new(0.0_f32.to_bits()) }; 3],
-                [const { AtomicU32::new(0.0_f32.to_bits()) }; 3],
-            ],
-            filter_knob: [
-                AtomicU32::new(0.0_f32.to_bits()),
-                AtomicU32::new(0.0_f32.to_bits()),
-            ],
-            filter_resonance: [
-                AtomicU32::new(0.0_f32.to_bits()),
-                AtomicU32::new(0.0_f32.to_bits()),
-            ],
-            deck_effect_kind: [
-                [const { AtomicU8::new(EffectKind::Bypass.as_index()) }; EFFECT_SLOTS],
-                [const { AtomicU8::new(EffectKind::Bypass.as_index()) }; EFFECT_SLOTS],
-            ],
-            deck_effect_amount: [
-                [const { AtomicU32::new(0.5_f32.to_bits()) }; EFFECT_SLOTS],
-                [const { AtomicU32::new(0.5_f32.to_bits()) }; EFFECT_SLOTS],
-            ],
-            deck_effect_mix: [
-                [const { AtomicU32::new(0.0_f32.to_bits()) }; EFFECT_SLOTS],
-                [const { AtomicU32::new(0.0_f32.to_bits()) }; EFFECT_SLOTS],
-            ],
-            master_effect_kind: [const { AtomicU8::new(EffectKind::Bypass.as_index()) };
-                EFFECT_SLOTS],
-            master_effect_amount: [const { AtomicU32::new(0.5_f32.to_bits()) }; EFFECT_SLOTS],
-            master_effect_mix: [const { AtomicU32::new(0.0_f32.to_bits()) }; EFFECT_SLOTS],
+            deck_volume: std::array::from_fn(|_| AtomicU32::new(1.0_f32.to_bits())),
+            eq_gain_db: std::array::from_fn(|_| {
+                std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits()))
+            }),
+            filter_knob: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+            filter_resonance: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+            deck_effect_kind: std::array::from_fn(|_| {
+                std::array::from_fn(|_| AtomicU8::new(EffectKind::Bypass.as_index()))
+            }),
+            deck_effect_amount: std::array::from_fn(|_| {
+                std::array::from_fn(|_| AtomicU32::new(0.5_f32.to_bits()))
+            }),
+            deck_effect_mix: std::array::from_fn(|_| {
+                std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits()))
+            }),
+            master_effect_kind: std::array::from_fn(|_| {
+                AtomicU8::new(EffectKind::Bypass.as_index())
+            }),
+            master_effect_amount: std::array::from_fn(|_| AtomicU32::new(0.5_f32.to_bits())),
+            master_effect_mix: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+            cue_deck: AtomicU8::new(1),
+            master_beat_phase: AtomicU32::new(0.0_f32.to_bits()),
+            sampler_recording: AtomicBool::new(false),
             master_peak: AtomicU32::new(0.0_f32.to_bits()),
             master_rms: AtomicU32::new(0.0_f32.to_bits()),
             cue_peak: AtomicU32::new(0.0_f32.to_bits()),
             cue_rms: AtomicU32::new(0.0_f32.to_bits()),
             limiter_gain: AtomicU32::new(1.0_f32.to_bits()),
             xruns: AtomicU64::new(0),
-            deck_underruns: [AtomicU64::new(0), AtomicU64::new(0)],
-            deck_playing: [AtomicBool::new(false), AtomicBool::new(false)],
-            track_bpm: [AtomicU32::new(0), AtomicU32::new(0)],
+            deck_underruns: std::array::from_fn(|_| AtomicU64::new(0)),
+            deck_playing: std::array::from_fn(|_| AtomicBool::new(false)),
+            track_bpm: std::array::from_fn(|_| AtomicU32::new(0)),
             sync_enabled: [AtomicBool::new(false), AtomicBool::new(false)],
             sync_master: AtomicU8::new(0),
             cue_overflows: AtomicU64::new(0),
@@ -196,22 +239,27 @@ impl EngineShared {
 
     /// Underruns d'une platine.
     pub fn deck_underruns(&self, deck: usize) -> u64 {
-        self.deck_underruns[deck.min(1)].load(Ordering::Relaxed)
+        self.deck_underruns[deck.min(DECK_COUNT - 1)].load(Ordering::Relaxed)
     }
 
     /// Indique si une platine est en lecture.
     pub fn deck_playing(&self, deck: usize) -> bool {
-        self.deck_playing[deck.min(1)].load(Ordering::Relaxed)
+        self.deck_playing[deck.min(DECK_COUNT - 1)].load(Ordering::Relaxed)
     }
 
     /// Tempo analysé connu pour une platine.
     pub fn track_bpm(&self, deck: usize) -> Option<f32> {
-        let raw = self.track_bpm[deck.min(1)].load(Ordering::Relaxed);
+        let raw = self.track_bpm[deck.min(DECK_COUNT - 1)].load(Ordering::Relaxed);
         if raw == 0 {
             return None;
         }
         let bpm = f32::from_bits(raw);
         (bpm.is_finite() && bpm > 0.0).then_some(bpm)
+    }
+
+    /// Platine routée vers la sortie cue.
+    pub fn cue_deck(&self) -> usize {
+        (self.cue_deck.load(Ordering::Relaxed) as usize).min(DECK_COUNT - 1)
     }
 
     /// Couple maître/suiveur de sync calculé depuis les flags et le mode maître.
@@ -247,6 +295,8 @@ pub struct EngineHandle {
     shared: Arc<EngineShared>,
     commands: Producer<EngineCommand>,
     retired: Consumer<Consumer<f32>>,
+    retired_samples: Consumer<Arc<SamplerSample>>,
+    sample_rate: u32,
 }
 
 impl EngineHandle {
@@ -260,6 +310,117 @@ impl EngineHandle {
         while let Ok(consumer) = self.retired.pop() {
             drop(consumer);
         }
+        while let Ok(sample) = self.retired_samples.pop() {
+            drop(sample);
+        }
+    }
+
+    /// Platine routée vers la sortie cue.
+    pub fn cue_deck(&self) -> usize {
+        self.shared.cue_deck()
+    }
+
+    /// Règle la platine routée vers la sortie cue.
+    pub fn set_cue_deck(&self, deck: usize) {
+        self.shared
+            .cue_deck
+            .store(deck.min(DECK_COUNT - 1) as u8, Ordering::Relaxed);
+    }
+
+    /// Phase de beat maître utilisée par le sampler (`0.0..1.0`).
+    pub fn master_beat_phase(&self) -> f32 {
+        load_f32(&self.shared.master_beat_phase)
+    }
+
+    /// Règle la phase de beat maître (`0.0..1.0`).
+    pub fn set_master_beat_phase(&self, phase: f32) {
+        let phase = if phase.is_finite() {
+            phase.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        store_f32(&self.shared.master_beat_phase, phase);
+    }
+
+    /// Indique si un Loop Recorder capture actuellement.
+    pub fn sampler_recording(&self) -> bool {
+        self.shared.sampler_recording.load(Ordering::Relaxed)
+    }
+
+    /// Assigne ou retire le sample d'un pad (`bank` 0..8, `pad` 0..16).
+    pub fn set_sampler_sample(
+        &mut self,
+        bank: usize,
+        pad: usize,
+        sample: Option<Arc<SamplerSample>>,
+    ) -> Result<(), CommandError> {
+        let index = Sampler::pad_index(bank, pad);
+        self.commands
+            .push(EngineCommand::SetSamplerSample { index, sample })
+            .map_err(|_| CommandError)
+    }
+
+    /// Configure un pad du sampler.
+    pub fn set_sampler_config(
+        &mut self,
+        bank: usize,
+        pad: usize,
+        config: PadConfig,
+    ) -> Result<(), CommandError> {
+        let index = Sampler::pad_index(bank, pad);
+        self.commands
+            .push(EngineCommand::SetSamplerConfig {
+                index,
+                config: config.sanitized(),
+            })
+            .map_err(|_| CommandError)
+    }
+
+    /// Déclenche un pad du sampler.
+    pub fn trigger_sampler(
+        &mut self,
+        bank: usize,
+        pad: usize,
+        velocity: f32,
+    ) -> Result<(), CommandError> {
+        let index = Sampler::pad_index(bank, pad);
+        self.commands
+            .push(EngineCommand::TriggerSampler { index, velocity })
+            .map_err(|_| CommandError)
+    }
+
+    /// Relâche un pad Gate.
+    pub fn release_sampler(&mut self, bank: usize, pad: usize) -> Result<(), CommandError> {
+        let index = Sampler::pad_index(bank, pad);
+        self.commands
+            .push(EngineCommand::ReleaseSampler { index })
+            .map_err(|_| CommandError)
+    }
+
+    /// Démarre un Loop Recorder vers un pad (`frames` borné à 30 s).
+    pub fn start_sampler_capture(
+        &mut self,
+        bank: usize,
+        pad: usize,
+        source: CaptureSource,
+        frames: usize,
+    ) -> Result<(), CommandError> {
+        let index = Sampler::pad_index(bank, pad);
+        let max_frames = self.sample_rate as usize * MAX_CAPTURE_SECONDS;
+        let frames = frames.clamp(1, max_frames.max(1));
+        let sample = Arc::new(SamplerSample {
+            sample_rate: self.sample_rate,
+            bpm: None,
+            left: vec![0.0; frames],
+            right: vec![0.0; frames],
+        });
+        self.commands
+            .push(EngineCommand::StartSamplerCapture {
+                index,
+                source,
+                sample,
+            })
+            .map_err(|_| CommandError)
     }
 
     /// Position du crossfader, de `0.0` (A) à `1.0` (B).
@@ -310,45 +471,45 @@ impl EngineHandle {
 
     /// Volume d'une platine.
     pub fn deck_volume(&self, deck: usize) -> f32 {
-        load_f32(&self.shared.deck_volume[deck.min(1)])
+        load_f32(&self.shared.deck_volume[deck.min(DECK_COUNT - 1)])
     }
 
     /// Règle le volume d'une platine.
     pub fn set_deck_volume(&self, deck: usize, volume: f32) {
-        self.shared.deck_volume[deck.min(1)]
+        self.shared.deck_volume[deck.min(DECK_COUNT - 1)]
             .store(volume.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
     }
 
     /// Gain dB d'une bande d'égalisation.
     pub fn eq_gain_db(&self, deck: usize, band: EqBand) -> f32 {
-        load_f32(&self.shared.eq_gain_db[deck.min(1)][band as usize])
+        load_f32(&self.shared.eq_gain_db[deck.min(DECK_COUNT - 1)][band as usize])
     }
 
     /// Règle le gain dB d'une bande d'égalisation.
     pub fn set_eq_gain_db(&self, deck: usize, band: EqBand, gain_db: f32) {
-        self.shared.eq_gain_db[deck.min(1)][band as usize]
+        self.shared.eq_gain_db[deck.min(DECK_COUNT - 1)][band as usize]
             .store(gain_db.clamp(-60.0, 6.0).to_bits(), Ordering::Relaxed);
     }
 
     /// Position du filtre bipolaire.
     pub fn filter_knob(&self, deck: usize) -> f32 {
-        load_f32(&self.shared.filter_knob[deck.min(1)])
+        load_f32(&self.shared.filter_knob[deck.min(DECK_COUNT - 1)])
     }
 
     /// Règle la position du filtre bipolaire.
     pub fn set_filter_knob(&self, deck: usize, knob: f32) {
-        self.shared.filter_knob[deck.min(1)]
+        self.shared.filter_knob[deck.min(DECK_COUNT - 1)]
             .store(knob.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     /// Résonance du filtre.
     pub fn filter_resonance(&self, deck: usize) -> f32 {
-        load_f32(&self.shared.filter_resonance[deck.min(1)])
+        load_f32(&self.shared.filter_resonance[deck.min(DECK_COUNT - 1)])
     }
 
     /// Règle la résonance du filtre.
     pub fn set_filter_resonance(&self, deck: usize, resonance: f32) {
-        self.shared.filter_resonance[deck.min(1)]
+        self.shared.filter_resonance[deck.min(DECK_COUNT - 1)]
             .store(resonance.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
@@ -361,7 +522,7 @@ impl EngineHandle {
         amount: f32,
         mix: f32,
     ) {
-        let deck = deck.min(1);
+        let deck = deck.min(DECK_COUNT - 1);
         let slot = slot.min(EFFECT_SLOTS - 1);
         self.shared.deck_effect_kind[deck][slot].store(kind.as_index(), Ordering::Relaxed);
         store_f32(
@@ -376,7 +537,7 @@ impl EngineHandle {
 
     /// Lit la configuration d'un emplacement d'effet de platine.
     pub fn deck_effect(&self, deck: usize, slot: usize) -> (EffectKind, f32, f32) {
-        let deck = deck.min(1);
+        let deck = deck.min(DECK_COUNT - 1);
         let slot = slot.min(EFFECT_SLOTS - 1);
         (
             EffectKind::from_index(
@@ -438,7 +599,7 @@ impl EngineHandle {
     pub fn set_track_info(&mut self, deck: usize, bpm: Option<f32>) -> Result<(), CommandError> {
         self.commands
             .push(EngineCommand::SetTrackInfo {
-                deck: deck.min(1),
+                deck: deck.min(DECK_COUNT - 1),
                 bpm,
             })
             .map_err(|_| CommandError)
@@ -487,7 +648,7 @@ impl EngineHandle {
     ) -> Result<(), CommandError> {
         self.commands
             .push(EngineCommand::Attach {
-                deck: deck.min(1),
+                deck: deck.min(DECK_COUNT - 1),
                 consumer,
             })
             .map_err(|_| CommandError)
@@ -496,21 +657,21 @@ impl EngineHandle {
     /// Démarre une platine.
     pub fn play(&mut self, deck: usize) -> Result<(), CommandError> {
         self.commands
-            .push(EngineCommand::Play(deck.min(1)))
+            .push(EngineCommand::Play(deck.min(DECK_COUNT - 1)))
             .map_err(|_| CommandError)
     }
 
     /// Met une platine en pause.
     pub fn pause(&mut self, deck: usize) -> Result<(), CommandError> {
         self.commands
-            .push(EngineCommand::Pause(deck.min(1)))
+            .push(EngineCommand::Pause(deck.min(DECK_COUNT - 1)))
             .map_err(|_| CommandError)
     }
 
     /// Arrête une platine.
     pub fn stop(&mut self, deck: usize) -> Result<(), CommandError> {
         self.commands
-            .push(EngineCommand::Stop(deck.min(1)))
+            .push(EngineCommand::Stop(deck.min(DECK_COUNT - 1)))
             .map_err(|_| CommandError)
     }
 
@@ -518,7 +679,7 @@ impl EngineHandle {
     pub fn brake(&mut self, deck: usize, frames: usize) -> Result<(), CommandError> {
         self.commands
             .push(EngineCommand::Brake {
-                deck: deck.min(1),
+                deck: deck.min(DECK_COUNT - 1),
                 frames,
             })
             .map_err(|_| CommandError)
@@ -527,27 +688,42 @@ impl EngineHandle {
     /// Demande un seek (placeholder Phase 1).
     pub fn seek(&mut self, deck: usize, seconds: f64) -> Result<(), CommandError> {
         self.commands
-            .push(EngineCommand::Seek(deck.min(1), seconds.max(0.0)))
+            .push(EngineCommand::Seek(
+                deck.min(DECK_COUNT - 1),
+                seconds.max(0.0),
+            ))
             .map_err(|_| CommandError)
     }
+}
+
+struct SamplerCapture {
+    index: usize,
+    source: CaptureSource,
+    sample: Option<Arc<SamplerSample>>,
+    written: usize,
+    frames: usize,
 }
 
 /// Moteur audio possédé par le callback.
 pub struct Engine {
     shared: Arc<EngineShared>,
     commands: Consumer<EngineCommand>,
-    decks: [Deck; 2],
-    equalizers: [ThreeBandEq; 2],
-    filters: [BipolarFilter; 2],
-    deck_effects: [EffectChain<EFFECT_SLOTS>; 2],
+    sample_rate: f32,
+    decks: [Deck; DECK_COUNT],
+    equalizers: [ThreeBandEq; DECK_COUNT],
+    filters: [BipolarFilter; DECK_COUNT],
+    deck_effects: [EffectChain<EFFECT_SLOTS>; DECK_COUNT],
     master_effects: EffectChain<EFFECT_SLOTS>,
+    sampler: Sampler,
+    capture: Option<SamplerCapture>,
+    beat_phase: f32,
     limiter: Limiter,
     cue_limiter: Limiter,
     master_meter: Meter,
     cue_meter: Meter,
     retire: Producer<Consumer<f32>>,
-    deck_a: Vec<f32>,
-    deck_b: Vec<f32>,
+    retire_samples: Producer<Arc<SamplerSample>>,
+    deck_buffers: [Vec<f32>; DECK_COUNT],
     cue_l: Vec<f32>,
     cue_r: Vec<f32>,
     master_l: Vec<f32>,
@@ -557,27 +733,34 @@ pub struct Engine {
 impl Engine {
     /// Construit le moteur et sa poignée UI.
     pub fn new(sample_rate: f32) -> (Self, EngineHandle) {
+        let sample_rate = if sample_rate.is_finite() && sample_rate > 0.0 {
+            sample_rate
+        } else {
+            48_000.0
+        };
         let (commands, command_consumer) = RingBuffer::new(64);
         let (retire, retired) = RingBuffer::new(RETIRE_CAPACITY);
+        let (retire_samples, retired_samples) = RingBuffer::new(RETIRE_CAPACITY);
         let shared = Arc::new(EngineShared::new());
         let engine = Self {
             shared: Arc::clone(&shared),
             commands: command_consumer,
+            sample_rate,
             retire,
-            decks: [Deck::new(), Deck::new()],
-            equalizers: [ThreeBandEq::new(sample_rate), ThreeBandEq::new(sample_rate)],
-            filters: [
-                BipolarFilter::new(sample_rate),
-                BipolarFilter::new(sample_rate),
-            ],
+            retire_samples,
+            decks: std::array::from_fn(|_| Deck::new()),
+            equalizers: std::array::from_fn(|_| ThreeBandEq::new(sample_rate)),
+            filters: std::array::from_fn(|_| BipolarFilter::new(sample_rate)),
             deck_effects: std::array::from_fn(|_| EffectChain::new(sample_rate)),
             master_effects: EffectChain::new(sample_rate),
+            sampler: Sampler::new(sample_rate),
+            capture: None,
+            beat_phase: 0.0,
             limiter: Limiter::new(sample_rate),
             cue_limiter: Limiter::new(sample_rate),
             master_meter: Meter::new(sample_rate),
             cue_meter: Meter::new(sample_rate),
-            deck_a: vec![0.0; MAX_BLOCK * 2],
-            deck_b: vec![0.0; MAX_BLOCK * 2],
+            deck_buffers: std::array::from_fn(|_| vec![0.0; MAX_BLOCK * 2]),
             cue_l: vec![0.0; MAX_BLOCK],
             cue_r: vec![0.0; MAX_BLOCK],
             master_l: vec![0.0; MAX_BLOCK],
@@ -587,6 +770,8 @@ impl Engine {
             shared,
             commands,
             retired,
+            retired_samples,
+            sample_rate: sample_rate.round().max(1.0) as u32,
         };
         (engine, handle)
     }
@@ -606,24 +791,31 @@ impl Engine {
         while let Ok(command) = self.commands.pop() {
             match command {
                 EngineCommand::Attach { deck, consumer } => {
-                    if let Some(old) = self.decks[deck.min(1)].replace_consumer(consumer) {
+                    if let Some(old) =
+                        self.decks[deck.min(DECK_COUNT - 1)].replace_consumer(consumer)
+                    {
                         self.retire_consumer(old);
                     }
                 }
-                EngineCommand::Play(deck) => self.decks[deck.min(1)].play(),
-                EngineCommand::Pause(deck) => self.decks[deck.min(1)].pause(),
+                EngineCommand::Play(deck) => self.decks[deck.min(DECK_COUNT - 1)].play(),
+                EngineCommand::Pause(deck) => self.decks[deck.min(DECK_COUNT - 1)].pause(),
                 EngineCommand::Stop(deck) => {
-                    if let Some(old) = self.decks[deck.min(1)].take_consumer() {
+                    if let Some(old) = self.decks[deck.min(DECK_COUNT - 1)].take_consumer() {
                         self.retire_consumer(old);
                     }
                 }
                 EngineCommand::Brake { deck, frames } => {
-                    self.decks[deck.min(1)].brake(frames);
+                    self.decks[deck.min(DECK_COUNT - 1)].brake(frames);
                 }
-                EngineCommand::Seek(deck, seconds) => self.decks[deck.min(1)].seek(seconds),
+                EngineCommand::Seek(deck, seconds) => {
+                    self.decks[deck.min(DECK_COUNT - 1)].seek(seconds)
+                }
                 EngineCommand::SetTrackInfo { deck, bpm } => {
                     let value = bpm.filter(|value| value.is_finite() && *value > 0.0);
-                    store_f32(&self.shared.track_bpm[deck.min(1)], value.unwrap_or(0.0));
+                    store_f32(
+                        &self.shared.track_bpm[deck.min(DECK_COUNT - 1)],
+                        value.unwrap_or(0.0),
+                    );
                 }
                 EngineCommand::SetSync { sync, master } => {
                     for deck in 0..2 {
@@ -633,7 +825,73 @@ impl Engine {
                         .sync_master
                         .store(master.min(2), Ordering::Relaxed);
                 }
+                EngineCommand::SetSamplerSample { index, sample } => {
+                    let index = index.min(SAMPLER_TOTAL_PADS - 1);
+                    let bank = index / SAMPLER_PADS;
+                    let pad = index % SAMPLER_PADS;
+                    if let Some(old) = self.sampler.set_sample(bank, pad, sample) {
+                        self.retire_sample(old);
+                    }
+                }
+                EngineCommand::SetSamplerConfig { index, config } => {
+                    let index = index.min(SAMPLER_TOTAL_PADS - 1);
+                    self.sampler
+                        .set_config(index / SAMPLER_PADS, index % SAMPLER_PADS, config);
+                }
+                EngineCommand::TriggerSampler { index, velocity } => {
+                    let index = index.min(SAMPLER_TOTAL_PADS - 1);
+                    let bpm = self.master_bpm();
+                    self.sampler.trigger(
+                        index / SAMPLER_PADS,
+                        index % SAMPLER_PADS,
+                        velocity,
+                        self.beat_phase,
+                        bpm,
+                    );
+                }
+                EngineCommand::ReleaseSampler { index } => {
+                    let index = index.min(SAMPLER_TOTAL_PADS - 1);
+                    self.sampler
+                        .release(index / SAMPLER_PADS, index % SAMPLER_PADS);
+                }
+                EngineCommand::StartSamplerCapture {
+                    index,
+                    source,
+                    sample,
+                } => {
+                    if let Some(old) = self.capture.take() {
+                        if let Some(sample) = old.sample {
+                            self.retire_sample(sample);
+                        }
+                    }
+                    let frames = sample.frames();
+                    if frames > 0 {
+                        self.capture = Some(SamplerCapture {
+                            index: index.min(SAMPLER_TOTAL_PADS - 1),
+                            source,
+                            sample: Some(sample),
+                            written: 0,
+                            frames,
+                        });
+                    } else {
+                        self.retire_sample(sample);
+                    }
+                }
             }
+        }
+    }
+
+    fn master_bpm(&self) -> f32 {
+        (0..DECK_COUNT)
+            .find_map(|deck| self.shared.track_bpm(deck))
+            .unwrap_or(120.0)
+    }
+
+    /// Confie un sample retiré à l'UI ; en cas de saturation extrême, la fuite
+    /// est préférée à une désallocation dans le callback.
+    fn retire_sample(&mut self, sample: Arc<SamplerSample>) {
+        if let Err(rtrb::PushError::Full(sample)) = self.retire_samples.push(sample) {
+            std::mem::forget(sample);
         }
     }
 
@@ -647,6 +905,7 @@ impl Engine {
 
     /// Rend un bloc master et cue entrelacés stéréo, sans allocation.
     pub fn render(&mut self, master: &mut [f32], cue: &mut [f32]) {
+        self.beat_phase = load_f32(&self.shared.master_beat_phase);
         self.drain_commands();
         master.fill(0.0);
         cue.fill(0.0);
@@ -660,8 +919,8 @@ impl Engine {
             gains(curve, crossfader)
         };
         let master_volume = load_f32(&self.shared.master_volume);
-        let mut deck_bpms = [120.0_f32; 2];
-        for deck_index in 0..2 {
+        let mut deck_bpms = [120.0_f32; DECK_COUNT];
+        for deck_index in 0..DECK_COUNT {
             self.decks[deck_index].set_volume(load_f32(&self.shared.deck_volume[deck_index]));
             for band in [EqBand::Low, EqBand::Mid, EqBand::High] {
                 self.equalizers[deck_index].set_gain_db(
@@ -690,46 +949,115 @@ impl Engine {
             let mix = load_f32(&self.shared.master_effect_mix[slot]);
             self.master_effects.set_slot(slot, kind, amount, mix);
         }
-        let master_bpm = self
-            .shared
-            .track_bpm(0)
-            .or_else(|| self.shared.track_bpm(1))
-            .unwrap_or(120.0);
+        let master_bpm = self.master_bpm();
+        let cue_deck = self.shared.cue_deck();
 
         let mut offset = 0;
         while offset < frames {
             let count = (frames - offset).min(MAX_BLOCK);
-            self.decks[0].render(&mut self.deck_a[..count * 2]);
-            self.decks[1].render(&mut self.deck_b[..count * 2]);
+            for deck_index in 0..DECK_COUNT {
+                self.decks[deck_index].render(&mut self.deck_buffers[deck_index][..count * 2]);
+            }
+            for deck_index in 0..DECK_COUNT {
+                for index in 0..count {
+                    let base = index * 2;
+                    let left = self.deck_buffers[deck_index][base];
+                    let right = self.deck_buffers[deck_index][base + 1];
+                    let (left, right) = self.equalizers[deck_index].process_stereo(left, right);
+                    let (left, right) = self.filters[deck_index].process_stereo(left, right);
+                    let (left, right) = self.deck_effects[deck_index].process_stereo(
+                        left,
+                        right,
+                        deck_bpms[deck_index],
+                    );
+                    self.deck_buffers[deck_index][base] = left;
+                    self.deck_buffers[deck_index][base + 1] = right;
+                }
+            }
             for index in 0..count {
-                let deck_a_left = self.deck_a[index * 2];
-                let deck_a_right = self.deck_a[index * 2 + 1];
-                let deck_b_left = self.deck_b[index * 2];
-                let deck_b_right = self.deck_b[index * 2 + 1];
-                let (a_left, a_right) =
-                    self.equalizers[0].process_stereo(deck_a_left, deck_a_right);
-                let (b_left, b_right) =
-                    self.equalizers[1].process_stereo(deck_b_left, deck_b_right);
-                let (a_left, a_right) = self.filters[0].process_stereo(a_left, a_right);
-                let (b_left, b_right) = self.filters[1].process_stereo(b_left, b_right);
-                let (a_left, a_right) =
-                    self.deck_effects[0].process_stereo(a_left, a_right, deck_bpms[0]);
-                let (b_left, b_right) =
-                    self.deck_effects[1].process_stereo(b_left, b_right, deck_bpms[1]);
-                self.cue_l[index] = b_left;
-                self.cue_r[index] = b_right;
-                let mixed_left = (a_left * gain_a + b_left * gain_b) * master_volume;
-                let mixed_right = (a_right * gain_a + b_right * gain_b) * master_volume;
-                let (mixed_left, mixed_right) =
-                    self.master_effects
-                        .process_stereo(mixed_left, mixed_right, master_bpm);
-                self.master_l[index] = mixed_left;
-                self.master_r[index] = mixed_right;
+                let base = index * 2;
+                let mut mixed_left = 0.0_f32;
+                let mut mixed_right = 0.0_f32;
+                for (deck_index, buffer) in self.deck_buffers.iter().enumerate() {
+                    let gain = match deck_index {
+                        0 => gain_a,
+                        1 => gain_b,
+                        _ => 1.0,
+                    };
+                    mixed_left += buffer[base] * gain;
+                    mixed_right += buffer[base + 1] * gain;
+                }
+                self.master_l[index] = mixed_left * master_volume;
+                self.master_r[index] = mixed_right * master_volume;
+                self.cue_l[index] = self.deck_buffers[cue_deck][base];
+                self.cue_r[index] = self.deck_buffers[cue_deck][base + 1];
+            }
+            self.sampler.process_block(
+                &mut self.master_l[..count],
+                &mut self.master_r[..count],
+                &mut self.cue_l[..count],
+                &mut self.cue_r[..count],
+                master_bpm,
+            );
+            for index in 0..count {
+                let (left, right) = self.master_effects.process_stereo(
+                    self.master_l[index],
+                    self.master_r[index],
+                    master_bpm,
+                );
+                self.master_l[index] = left;
+                self.master_r[index] = right;
             }
             self.limiter
                 .process(&mut self.master_l[..count], &mut self.master_r[..count]);
             self.cue_limiter
                 .process(&mut self.cue_l[..count], &mut self.cue_r[..count]);
+
+            if let Some(mut capture) = self.capture.take() {
+                let remaining = capture.frames.saturating_sub(capture.written);
+                let take = remaining.min(count);
+                if take > 0 {
+                    if let Some(sample_arc) = capture.sample.as_mut() {
+                        if let Some(sample) = Arc::get_mut(sample_arc) {
+                            let start = capture.written;
+                            match capture.source {
+                                CaptureSource::Deck(deck) => {
+                                    let deck = deck.min(DECK_COUNT - 1);
+                                    for frame in 0..take {
+                                        sample.left[start + frame] =
+                                            self.deck_buffers[deck][frame * 2];
+                                        sample.right[start + frame] =
+                                            self.deck_buffers[deck][frame * 2 + 1];
+                                    }
+                                }
+                                CaptureSource::Master => {
+                                    for frame in 0..take {
+                                        sample.left[start + frame] = self.master_l[frame];
+                                        sample.right[start + frame] = self.master_r[frame];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    capture.written += take;
+                }
+                if capture.written >= capture.frames {
+                    if let Some(sample) = capture.sample.take() {
+                        let index = capture.index.min(SAMPLER_TOTAL_PADS - 1);
+                        let bank = index / SAMPLER_PADS;
+                        let pad = index % SAMPLER_PADS;
+                        if let Some(old) = self.sampler.set_sample(bank, pad, Some(sample)) {
+                            self.retire_sample(old);
+                        }
+                    }
+                } else {
+                    self.capture = Some(capture);
+                }
+            }
+
+            self.beat_phase = (self.beat_phase
+                + count as f32 / self.sample_rate * master_bpm / 60.0)
+                .rem_euclid(1.0);
             for index in 0..count {
                 let frame = (offset + index) * 2;
                 master[frame] = self.master_l[index];
@@ -744,12 +1072,16 @@ impl Engine {
             }
             offset += count;
         }
+        store_f32(&self.shared.master_beat_phase, self.beat_phase);
         store_f32(&self.shared.master_peak, self.master_meter.peak());
         store_f32(&self.shared.master_rms, self.master_meter.rms());
         store_f32(&self.shared.cue_peak, self.cue_meter.peak());
         store_f32(&self.shared.cue_rms, self.cue_meter.rms());
         store_f32(&self.shared.limiter_gain, self.limiter.current_gain());
-        for deck in 0..2 {
+        self.shared
+            .sampler_recording
+            .store(self.capture.is_some(), Ordering::Relaxed);
+        for deck in 0..DECK_COUNT {
             self.shared.deck_underruns[deck].store(self.decks[deck].underruns(), Ordering::Relaxed);
             self.shared.deck_playing[deck].store(
                 self.decks[deck].state() == crate::deck::PlaybackState::Playing,
@@ -1034,5 +1366,153 @@ mod tests {
             handle.play(0).expect("commande");
         }
         assert!(handle.play(0).is_err());
+    }
+
+    fn attach_tone(engine: &mut Engine, handle: &mut EngineHandle, deck: usize, amplitude: f32) {
+        let (mut producer, consumer) = RingBuffer::new(48_000 * 2);
+        for frame in 0..48_000 {
+            let sample =
+                (std::f32::consts::TAU * 440.0 * frame as f32 / 48_000.0).sin() * amplitude;
+            producer.push(sample).expect("left");
+            producer.push(sample).expect("right");
+        }
+        handle.attach_deck(deck, consumer).expect("attach");
+        engine.drain_commands();
+    }
+
+    fn sampler_sample(bpm: Option<f32>, amplitude: f32) -> Arc<SamplerSample> {
+        let mut mono = Vec::with_capacity(4_096);
+        for frame in 0..4_096 {
+            mono.push((std::f32::consts::TAU * 880.0 * frame as f32 / 48_000.0).sin() * amplitude);
+        }
+        Arc::new(SamplerSample::from_mono(48_000, bpm, &mono))
+    }
+
+    #[test]
+    fn sampler_pad_routes_to_master_and_cue() {
+        let (mut engine, mut handle) = Engine::new(48_000.0);
+        let sample = Arc::new(SamplerSample::from_mono(48_000, None, &vec![0.25; 2_048]));
+        handle
+            .set_sampler_sample(0, 0, Some(Arc::clone(&sample)))
+            .expect("sample");
+        handle
+            .set_sampler_config(
+                0,
+                0,
+                PadConfig {
+                    master: true,
+                    cue: false,
+                    ..PadConfig::default()
+                },
+            )
+            .expect("config");
+        handle.trigger_sampler(0, 0, 1.0).expect("trigger");
+        let mut master = vec![0.0; 2 * 1_024];
+        let mut cue = vec![0.0; 2 * 1_024];
+        engine.render(&mut master, &mut cue);
+        assert!(master.iter().any(|value| value.abs() > 0.05));
+        assert!(cue.iter().all(|value| value.abs() < 1e-4));
+
+        let (mut engine, mut handle) = Engine::new(48_000.0);
+        handle
+            .set_sampler_sample(0, 0, Some(sample))
+            .expect("sample");
+        handle
+            .set_sampler_config(
+                0,
+                0,
+                PadConfig {
+                    master: false,
+                    cue: true,
+                    ..PadConfig::default()
+                },
+            )
+            .expect("config");
+        handle.trigger_sampler(0, 0, 1.0).expect("trigger");
+        let mut master = vec![0.0; 2 * 1_024];
+        let mut cue = vec![0.0; 2 * 1_024];
+        engine.render(&mut master, &mut cue);
+        assert!(master.iter().all(|value| value.abs() < 1e-4));
+        assert!(cue.iter().any(|value| value.abs() > 0.05));
+    }
+
+    #[test]
+    fn loop_recorder_captures_deck_and_master_into_pad() {
+        for source in [CaptureSource::Deck(0), CaptureSource::Master] {
+            let (mut engine, mut handle) = Engine::new(48_000.0);
+            attach_tone(&mut engine, &mut handle, 0, 0.2);
+            handle
+                .start_sampler_capture(2, 5, source, 512)
+                .expect("capture");
+            let mut master = vec![0.0; 2 * 1_024];
+            let mut cue = vec![0.0; 2 * 1_024];
+            engine.render(&mut master, &mut cue);
+            assert!(!handle.sampler_recording(), "capture non terminée");
+            handle.set_deck_volume(0, 0.0);
+            handle.trigger_sampler(2, 5, 1.0).expect("trigger");
+            let mut master = vec![0.0; 2 * 1_024];
+            let mut cue = vec![0.0; 2 * 1_024];
+            engine.render(&mut master, &mut cue);
+            assert!(
+                master.iter().any(|value| value.abs() > 0.02),
+                "pad capturé silencieux pour {source:?}"
+            );
+            handle.drain_retired();
+        }
+    }
+
+    #[test]
+    fn four_decks_mix_crossfader_and_cue_selection() {
+        let (mut engine, mut handle) = Engine::new(48_000.0);
+        attach_tone(&mut engine, &mut handle, 2, 0.25);
+        handle.set_crossfader(0.0);
+        handle.set_deck_volume(2, 0.5);
+        assert_eq!(handle.deck_volume(2), 0.5);
+        let mut master = vec![0.0; 2 * 2_048];
+        let mut cue = vec![0.0; 2 * 2_048];
+        engine.render(&mut master, &mut cue);
+        assert!(master.iter().any(|value| value.abs() > 0.02));
+        assert!(cue.iter().all(|value| value.abs() < 1e-4));
+        handle.set_cue_deck(2);
+        let mut master = vec![0.0; 2 * 2_048];
+        let mut cue = vec![0.0; 2 * 2_048];
+        engine.render(&mut master, &mut cue);
+        assert!(cue.iter().any(|value| value.abs() > 0.02));
+    }
+
+    #[test]
+    fn deck_c_filter_effect_and_master_limiter_stay_bounded() {
+        let (mut engine, mut handle) = Engine::new(48_000.0);
+        attach_tone(&mut engine, &mut handle, 2, 0.25);
+        handle.set_crossfader(0.0);
+        handle.set_filter_knob(2, 0.8);
+        handle.set_filter_resonance(2, 0.7);
+        handle.set_deck_effect(2, 0, EffectKind::Noise, 1.0, 1.0);
+        handle.set_master_volume(2.0);
+        let mut master = vec![0.0; 2 * 4_800];
+        let mut cue = vec![0.0; 2 * 4_800];
+        engine.render(&mut master, &mut cue);
+        assert!(master.iter().any(|value| value.abs() > 0.01));
+        let peak = master
+            .iter()
+            .fold(0.0_f32, |acc, value| acc.max(value.abs()));
+        assert!(peak <= engine.limiter.ceiling() + 1e-6, "peak = {peak}");
+    }
+
+    #[test]
+    fn sampler_trigger_reads_and_advances_master_beat_phase() {
+        let (mut engine, mut handle) = Engine::new(48_000.0);
+        handle.set_master_beat_phase(0.25);
+        let sample = sampler_sample(Some(120.0), 0.1);
+        handle
+            .set_sampler_sample(0, 1, Some(sample))
+            .expect("sample");
+        handle.trigger_sampler(0, 1, 1.0).expect("trigger");
+        let mut master = vec![0.0; 2 * 4_800];
+        let mut cue = vec![0.0; 2 * 4_800];
+        engine.render(&mut master, &mut cue);
+        let phase = handle.master_beat_phase();
+        assert!((phase - 0.45).abs() < 0.001, "phase = {phase}");
+        handle.drain_retired();
     }
 }
