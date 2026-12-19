@@ -1,8 +1,9 @@
 //! Application egui de la Phase 2.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -15,6 +16,11 @@ use crate::audio::engine::{CaptureSource, Engine, EngineHandle, DECK_COUNT};
 use crate::audio::sampler::{PadConfig, PadMode, SAMPLER_BANKS, SAMPLER_PADS};
 use crate::audio::stems::{StemKind, StemsMixer};
 use crate::audio::stretch::{self, StretchWorker};
+use crate::controller::{
+    send_led_feedback, HidInput, JogScreen, JogScreenVendor, LuaSandbox, MappingAction,
+    MappingStore, MidiInput, MidiMessage, ScriptAction, ScriptEvent, VirtualHidBackend,
+    VirtualMidiBackend,
+};
 use crate::deck::{
     beat_jump_target, default_cue_store_path, load_hot_cues, phase_error, save_hot_cues,
     slice_range, HotCueBank, LoopRoll, PlaybackControl, SlipClock, SyncController, HOT_CUE_SLOTS,
@@ -22,12 +28,28 @@ use crate::deck::{
 };
 use crate::dsp::effects::EffectKind;
 use crate::dsp::{CrossfaderCurve, EqBand};
+use crate::dvs::{DvsDecoder, DvsPosition, TimecodeFormat, TimecodeGenerator};
 use crate::library::automix::{plan_automix, TransitionMode};
 use crate::library::youtube::YOUTUBE_MUSIC_TERMS_WARNING;
 use crate::library::{default_database_path, Library, PlaylistKind, Track, TrackField, TrackSort};
 use crate::ui::waveform;
 
 const DECODE_RING_SAMPLES: usize = 96_000;
+
+const DEFAULT_CONTROLLER_SCRIPT: &str = r#"function on_event(e)
+  if e.kind == "note" and e.control == 11 then
+    deck.play(e.deck or 0)
+  elseif e.kind == "note" and e.control == 12 then
+    deck.pause(e.deck or 0)
+    deck.stop(e.deck or 0)
+  elseif e.kind == "cc" and e.control == 7 then
+    deck.setPitch(e.deck or 0, (e.value - 64) / 16)
+  elseif e.kind == "cc" and e.control == 20 then
+    fx.setParam(0, e.value / 127)
+  elseif e.kind == "note" and e.control == 36 then
+    sampler.trigger(2, 5)
+  end
+end"#;
 
 fn loop_beats_label(beats: f32) -> String {
     if beats >= 1.0 {
@@ -231,6 +253,18 @@ pub(crate) struct SeamlessApp {
     stems_eq: bool,
     stems_gain: [f32; 4],
     stems_filter: [f32; 4],
+    midi_inbox: Arc<Mutex<VecDeque<MidiMessage>>>,
+    midi_outbox: Arc<Mutex<Vec<MidiMessage>>>,
+    midi: MidiInput,
+    hid_inbox: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    hid: HidInput,
+    mapping_store: Option<MappingStore>,
+    lua: Option<LuaSandbox>,
+    lua_script: String,
+    controller_status: String,
+    dvs_format: TimecodeFormat,
+    dvs_speed: f32,
+    dvs_result: Option<DvsPosition>,
     analysis_tx: Sender<AnalysisMessage>,
     analysis_rx: Receiver<AnalysisMessage>,
     analysis_generation: u64,
@@ -283,6 +317,27 @@ impl SeamlessApp {
                 None
             }
         };
+        let midi_backend = VirtualMidiBackend::new(&["DDJ-400 (virtuel)"]);
+        let midi_inbox = midi_backend.inbox();
+        let midi_outbox = midi_backend.outbox();
+        let mut midi = MidiInput::new(Box::new(midi_backend));
+        let mut controller_status = midi
+            .open("DDJ-400 (virtuel)")
+            .err()
+            .map(|error| format!("Contrôleur MIDI virtuel : {error}"))
+            .unwrap_or_else(|| "Contrôleur virtuel DDJ-400 prêt (backend mémoire)".to_string());
+        let hid_backend = VirtualHidBackend::new(&["hidraw-DDJ-400 (virtuel)"]);
+        let hid_inbox = hid_backend.inbox();
+        let mut hid = HidInput::new(Box::new(hid_backend));
+        if let Err(error) = hid.open("hidraw-DDJ-400 (virtuel)") {
+            controller_status = format!("{controller_status} ; HID : {error}");
+        }
+        let mapping_path = std::env::temp_dir().join(format!(
+            "seamless-controller-mapping-{}.json",
+            std::process::id()
+        ));
+        let mapping_store = MappingStore::load_or_default(mapping_path).ok();
+        let lua = LuaSandbox::new(50_000).ok();
         let mut app = Self {
             engine,
             orphan_engine: None,
@@ -305,6 +360,18 @@ impl SeamlessApp {
             stems_eq: true,
             stems_gain: [1.0; 4],
             stems_filter: [0.0; 4],
+            midi_inbox,
+            midi_outbox,
+            midi,
+            hid_inbox,
+            hid,
+            mapping_store,
+            lua,
+            lua_script: DEFAULT_CONTROLLER_SCRIPT.to_string(),
+            controller_status,
+            dvs_format: TimecodeFormat::Serato,
+            dvs_speed: 1.0,
+            dvs_result: None,
             analysis_tx,
             analysis_rx,
             analysis_generation: 0,
@@ -1822,6 +1889,347 @@ impl SeamlessApp {
             .weak(),
         );
     }
+
+    fn apply_mapping_action(&mut self, action: MappingAction) {
+        let outcome: Result<String, String> = match action {
+            MappingAction::DeckPlay(deck) => {
+                let index = deck.min(DECK_COUNT - 1);
+                self.engine
+                    .play(index)
+                    .map(|()| format!("MIDI : Deck {} lecture", deck_name(index)))
+                    .map_err(|error| error.to_string())
+            }
+            MappingAction::DeckPause(deck) => {
+                let index = deck.min(DECK_COUNT - 1);
+                self.engine
+                    .pause(index)
+                    .map(|()| format!("MIDI : Deck {} pause", deck_name(index)))
+                    .map_err(|error| error.to_string())
+            }
+            MappingAction::DeckStop(deck) => {
+                let index = deck.min(DECK_COUNT - 1);
+                self.engine
+                    .stop(index)
+                    .map(|()| format!("MIDI : Deck {} stop", deck_name(index)))
+                    .map_err(|error| error.to_string())
+            }
+            other => Ok(format!("MIDI : {other:?} (journalisé)")),
+        };
+        self.controller_status = match outcome {
+            Ok(message) => message,
+            Err(error) => format!("MIDI : erreur {error}"),
+        };
+    }
+
+    fn apply_script_action(&mut self, action: ScriptAction) {
+        let outcome: Result<String, String> = match action {
+            ScriptAction::DeckPlay(deck) => {
+                let index = deck.min(DECK_COUNT - 1);
+                self.engine
+                    .play(index)
+                    .map(|()| format!("Lua : Deck {} lecture", deck_name(index)))
+                    .map_err(|error| error.to_string())
+            }
+            ScriptAction::DeckPause(deck) => {
+                let index = deck.min(DECK_COUNT - 1);
+                self.engine
+                    .pause(index)
+                    .map(|()| format!("Lua : Deck {} pause", deck_name(index)))
+                    .map_err(|error| error.to_string())
+            }
+            ScriptAction::DeckStop(deck) => {
+                let index = deck.min(DECK_COUNT - 1);
+                self.engine
+                    .stop(index)
+                    .map(|()| format!("Lua : Deck {} stop", deck_name(index)))
+                    .map_err(|error| error.to_string())
+            }
+            other => Ok(format!("Lua : {other:?} (journalisé)")),
+        };
+        self.controller_status = match outcome {
+            Ok(message) => message,
+            Err(error) => format!("Lua : erreur {error}"),
+        };
+    }
+
+    fn poll_controller_midi(&mut self) {
+        let messages = self.midi.poll();
+        for message in messages {
+            let action = match self.mapping_store.as_mut() {
+                Some(store) => match store.handle_message(&message) {
+                    Ok(action) => action,
+                    Err(error) => {
+                        self.controller_status = format!("Mapping : {error}");
+                        None
+                    }
+                },
+                None => None,
+            };
+            if let Some(action) = action {
+                self.apply_mapping_action(action);
+            } else {
+                self.controller_status = format!("MIDI : {message:?} (aucun mapping)");
+            }
+        }
+    }
+
+    fn push_midi_message(&mut self, message: MidiMessage) {
+        if let Ok(mut inbox) = self.midi_inbox.lock() {
+            inbox.push_back(message);
+        }
+        self.poll_controller_midi();
+    }
+
+    fn arm_controller_learn(&mut self, action: MappingAction) {
+        let label = format!("{action:?}");
+        match self.mapping_store.as_mut() {
+            Some(store) => match store.arm_learn(action) {
+                Ok(()) => {
+                    self.controller_status =
+                        format!("MIDI Learn armé pour {label} : envoyez un message");
+                }
+                Err(error) => self.controller_status = format!("MIDI Learn : {error}"),
+            },
+            None => self.controller_status = "Mapping indisponible".to_string(),
+        }
+    }
+
+    fn run_lua_script(&mut self) {
+        let Some(lua) = self.lua.as_ref() else {
+            self.controller_status = "Lua : sandbox indisponible".to_string();
+            return;
+        };
+        match lua.execute("controleur.lua", &self.lua_script) {
+            Ok(()) => {
+                let pending = lua.take_actions().len();
+                self.controller_status = format!(
+                    "Lua : script chargé (quota {} instructions, {pending} action(s) en attente)",
+                    lua.instruction_limit()
+                );
+            }
+            Err(error) => self.controller_status = format!("Lua : {error}"),
+        }
+    }
+
+    fn dispatch_lua_event(&mut self, event: ScriptEvent) {
+        let result = match self.lua.as_ref() {
+            Some(lua) => match lua.dispatch_event(&event) {
+                Ok(handled) => Ok((handled, lua.take_actions())),
+                Err(error) => Err(error.to_string()),
+            },
+            None => Err("sandbox indisponible".to_string()),
+        };
+        match result {
+            Ok((handled, actions)) => {
+                let count = actions.len();
+                for action in actions {
+                    self.apply_script_action(action);
+                }
+                self.controller_status =
+                    format!("Lua : événement traité={handled}, {count} action(s)");
+            }
+            Err(error) => self.controller_status = format!("Lua : {error}"),
+        }
+    }
+
+    fn controllers_panel(&mut self, ui: &mut egui::Ui) {
+        ui.label(&self.controller_status);
+        let mapping_summary = match self.mapping_store.as_ref() {
+            Some(store) => format!(
+                "Mapping {} · recharges {} · Learn {:?}",
+                store.path().display(),
+                store.reload_count(),
+                store.learn_action()
+            ),
+            None => "Mapping JSON indisponible".to_string(),
+        };
+        ui.label(egui::RichText::new(mapping_summary).small().weak());
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Note 11 (Play)").clicked() {
+                self.push_midi_message(MidiMessage::NoteOn {
+                    channel: 0,
+                    note: 11,
+                    velocity: 127,
+                });
+            }
+            if ui.button("Note 12 (Pause+Stop)").clicked() {
+                self.push_midi_message(MidiMessage::NoteOn {
+                    channel: 0,
+                    note: 12,
+                    velocity: 127,
+                });
+            }
+            if ui.button("CC 7 = 80 (Pitch)").clicked() {
+                self.push_midi_message(MidiMessage::ControlChange {
+                    channel: 0,
+                    controller: 7,
+                    value: 80,
+                });
+            }
+            if ui.button("CC 20 = 64 (FX)").clicked() {
+                self.push_midi_message(MidiMessage::ControlChange {
+                    channel: 0,
+                    controller: 20,
+                    value: 64,
+                });
+            }
+            if ui.button("Note 36 (Sampler)").clicked() {
+                self.push_midi_message(MidiMessage::NoteOn {
+                    channel: 0,
+                    note: 36,
+                    velocity: 127,
+                });
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Learn Deck A Play").clicked() {
+                self.arm_controller_learn(MappingAction::DeckPlay(0));
+            }
+            if ui.button("Learn FX").clicked() {
+                self.arm_controller_learn(MappingAction::FxSetParam {
+                    slot: 0,
+                    amount: 0.5,
+                });
+            }
+            if ui.button("Annuler Learn").clicked() {
+                if let Some(store) = self.mapping_store.as_mut() {
+                    store.cancel_learn();
+                }
+                self.controller_status = "MIDI Learn annulé".to_string();
+            }
+            if ui.button("Recharger mapping").clicked() {
+                match self.mapping_store.as_mut() {
+                    Some(store) => match store.reload() {
+                        Ok(()) => {
+                            self.controller_status = format!(
+                                "Mapping rechargé ({} bindings)",
+                                store.mapping().bindings().len()
+                            );
+                        }
+                        Err(error) => self.controller_status = format!("Mapping : {error}"),
+                    },
+                    None => self.controller_status = "Mapping indisponible".to_string(),
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("LED ON Note 11").clicked() {
+                match send_led_feedback(&mut self.midi, 0, 11, true) {
+                    Ok(()) => self.controller_status = "LED MIDI : Note 11 ON".to_string(),
+                    Err(error) => self.controller_status = format!("LED MIDI : {error}"),
+                }
+            }
+            if ui.button("LED OFF Note 11").clicked() {
+                match send_led_feedback(&mut self.midi, 0, 11, false) {
+                    Ok(()) => self.controller_status = "LED MIDI : Note 11 OFF".to_string(),
+                    Err(error) => self.controller_status = format!("LED MIDI : {error}"),
+                }
+            }
+            let sent = self
+                .midi_outbox
+                .lock()
+                .map(|queue| queue.len())
+                .unwrap_or(0);
+            ui.label(format!("MIDI OUT : {sent} message(s)"));
+            if ui.button("Rapport HID virtuel").clicked() {
+                if let Ok(mut inbox) = self.hid_inbox.lock() {
+                    inbox.push_back(vec![1, 5, 0x12, 0x34]);
+                }
+                let events = self.hid.poll_events();
+                self.controller_status = format!("HID : {} événement(s) {events:?}", events.len());
+            }
+        });
+        ui.separator();
+        ui.label("Écrans jog (trames locales synthétiques) :");
+        ui.horizontal_wrapped(|ui| {
+            for vendor in JogScreenVendor::ALL {
+                let screen = JogScreen::new(vendor, 0, "Titre démo", "Artiste", 120.0, 12.5, true);
+                let frame = screen.encode();
+                let decoded = JogScreen::decode(vendor, &frame);
+                let text = decoded
+                    .map(|screen| screen.display_text())
+                    .unwrap_or_else(|| "trame invalide".to_string());
+                ui.label(format!("{} : {text}", vendor.label()));
+            }
+        });
+        ui.separator();
+        ui.label("DVS synthétique (timecode local, carte phono réelle non testée) :");
+        ui.horizontal_wrapped(|ui| {
+            for format in TimecodeFormat::ALL {
+                ui.selectable_value(&mut self.dvs_format, format, format.label());
+            }
+            ui.add(
+                egui::Slider::new(&mut self.dvs_speed, 0.5..=2.0)
+                    .text("Vitesse source")
+                    .fixed_decimals(2),
+            );
+            if ui.button("Générer 1 s et décoder").clicked() {
+                let sample_rate = self.sample_rate;
+                let mut buffer = vec![0.0_f32; sample_rate as usize * 2];
+                let mut generator = TimecodeGenerator::new(self.dvs_format, sample_rate, 0.5);
+                generator.fill_interleaved(&mut buffer, self.dvs_speed, 0.0);
+                let mut decoder = DvsDecoder::new(self.dvs_format, sample_rate);
+                self.dvs_result = decoder.process_block(&buffer);
+            }
+        });
+        if let Some(position) = &self.dvs_result {
+            ui.label(format!(
+                "DVS {} : {:.4} s · vitesse {:.3} · pitch {:+.3} · confiance {:.2}",
+                position.format.label(),
+                position.seconds,
+                position.speed,
+                position.pitch,
+                position.confidence
+            ));
+        } else {
+            ui.label("DVS : aucun verrou (générer un timecode)");
+        }
+        ui.separator();
+        ui.label("Script Lua 5.4 sandboxé (os/io/package/debug retirés, quota d'instructions) :");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.lua_script)
+                .desired_rows(10)
+                .code_editor(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Exécuter le script").clicked() {
+                self.run_lua_script();
+            }
+            if ui.button("Événement Note 11").clicked() {
+                self.dispatch_lua_event(ScriptEvent::MidiNote {
+                    channel: 0,
+                    note: 11,
+                    velocity: 127,
+                    deck: Some(0),
+                });
+            }
+            if ui.button("Événement CC 7 = 80").clicked() {
+                self.dispatch_lua_event(ScriptEvent::MidiCc {
+                    channel: 0,
+                    controller: 7,
+                    value: 80,
+                    deck: Some(0),
+                });
+            }
+            if ui.button("Événement Note 36").clicked() {
+                self.dispatch_lua_event(ScriptEvent::MidiNote {
+                    channel: 0,
+                    note: 36,
+                    velocity: 127,
+                    deck: Some(0),
+                });
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "Contrôleurs : backend virtuel mémoire DDJ-400/HID ; midir, hidapi et les \
+                 périphériques réels ne sont pas activés par défaut (libudev/CI/matériel). DVS : \
+                 timecode synthétique local ; protocoles propriétaires réels et carte phono non validés.",
+            )
+            .small()
+            .weak(),
+        );
+    }
 }
 
 impl eframe::App for SeamlessApp {
@@ -1908,6 +2316,9 @@ impl eframe::App for SeamlessApp {
             egui::CollapsingHeader::new("Stems")
                 .default_open(false)
                 .show(ui, |ui| self.stems_panel(ui));
+            egui::CollapsingHeader::new("Contrôleurs (MIDI/HID, Lua, DVS)")
+                .default_open(false)
+                .show(ui, |ui| self.controllers_panel(ui));
             ui.separator();
             egui::CollapsingHeader::new("Bibliothèque")
                 .default_open(false)
@@ -1916,10 +2327,11 @@ impl eframe::App for SeamlessApp {
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 4 : effets par deck/master, sampler 8 banques × 16 pads, pipeline Stems \
-                     (OLA 2 s / 0,5 s, mixage EQ/filtre par stem ; Demucs ONNX non embarqué), vue Pro \
-                     4 platines. Limiteur brickwall toujours dernier ; validations matérielles, CPU, \
-                     SNR et Demucs réel restent à faire.",
+                    "Phase 5 : contrôleurs MIDI/HID abstraits et virtuels (DDJ-400 mémoire), mapping \
+                     JSON v1 chaud, MIDI Learn, LED OUT, écrans jog Pioneer/Denon/Numark, scripts \
+                     Lua 5.4 sandboxés avec quota, DVS synthétique Serato/Traktor/VirtualDJ. \
+                     Backends réels (midir/hidapi), matériel, carte phono, protocoles propriétaires \
+                     et mesures réelles restent à valider. Limiteur brickwall toujours dernier.",
                 )
                 .small()
                 .weak(),

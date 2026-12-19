@@ -195,3 +195,21 @@ fn engine_render_with_active_sampler_does_not_allocate() {
         "le callback audio a desalloue avec le sampler"
     );
 }
+
+#[cfg(feature = "controllers")]
+#[test]
+fn dvs_decoder_process_block_does_not_allocate() {
+    use seamless::dvs::{DvsDecoder, TimecodeFormat, TimecodeGenerator};
+
+    let format = TimecodeFormat::Serato;
+    let mut decoder = DvsDecoder::new(format, 48_000);
+    let mut generator = TimecodeGenerator::new(format, 48_000, 0.5);
+    let mut buffer = vec![0.0_f32; 48_000 * 2];
+    generator.fill_interleaved(&mut buffer, 1.0, 0.0);
+    start_measure();
+    let position = decoder.process_block(&buffer);
+    let (allocations, deallocations) = stop_measure();
+    assert!(position.is_some());
+    assert_eq!(allocations, 0, "le décodeur DVS a alloué");
+    assert_eq!(deallocations, 0, "le décodeur DVS a désalloué");
+}

@@ -18,6 +18,12 @@ pub mod audio;
 #[cfg(feature = "ui")]
 pub mod ui;
 
+#[cfg(feature = "controllers")]
+pub mod controller;
+
+#[cfg(feature = "controllers")]
+pub mod dvs;
+
 /// Version de l'application, issue de `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

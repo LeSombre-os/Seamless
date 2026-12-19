@@ -55,6 +55,14 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - Moteur 4 platines (`DECK_COUNT = 4`) : EQ, filtres, effets, volume et underruns par deck ; crossfader A/B inchangé, C/D mixés par volume, cue sélectionnable.
 - Limites : VST3/AU et Demucs ONNX non embarqués (ADR-014/015), validations réelles CPU/écoute/SNR/stabilité à faire.
 
+## Fonctionnalités Phase 5 (abstractions et backend virtuel terminés)
+
+- `src/controller/` : parseur/encodeur MIDI (Note, CC, Pitch Bend), HID abstrait, mapping JSON versionné (`version: 1`) avec hot-reload, MIDI Learn persistant, LED feedback MIDI OUT, écrans jogwheel Pioneer/Denon/Numark (trames locales) ; `VirtualMidiBackend`/`VirtualHidBackend` et `MidiInput`/`HidInput`.
+- `src/controller/lua.rs` : Lua 5.4 sandboxé via `mlua 0.12.3` (`lua54`, `vendored`, MIT — ADR-016), globals dangereux retirés, API `deck`/`fx`/`sampler`, quota d'instructions et actions accumulées hors callback audio.
+- `src/dvs.rs` : générateur/décodeur de timecode synthétique pour Serato/Traktor/VirtualDJ (position/pitch/vitesse/confiance/format), sans allocation dans `process_block`.
+- UI panneau « Contrôleurs » : simulation DDJ-400 virtuelle, Learn/LED/écrans, HID virtuel, DVS synthétique et exécution de scripts Lua.
+- Limites : `midir`/`hidapi` non activés par défaut (CI sans `libudev`, matériel absent — ADR-017) ; protocoles DVS réels, carte phono, DDJ-400/LEDs/écrans physiques et latences restent `[ ]` (MT-P5-01 à MT-P5-03).
+
 ## Limites connues des Phases 1 à 4
 
 - Phase 4.1 : seuls les 15 effets internes sont disponibles ; l'hôte VST3/AU sandboxé n'est pas implémenté et aucun effet n'a été validé à l'écoute sur matériel réel. Le CPU audio avec 3 effets/deck + 3 master (< 5 % visé), l'absence de clic/saturation à l'écoute et la stabilité en charge restent à mesurer (MT-P4-01). Les effets sont appliqués par blocs dans le callback avec des buffers préalloués, sans I/O ni allocation.

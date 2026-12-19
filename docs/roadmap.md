@@ -85,12 +85,14 @@ Détail et validations restantes : [`docs/phase-4-todo.md`](phase-4-todo.md).
 
 ## Phase 5 — Matériel : MIDI, HID, DVS, MIDI Learn
 
-**Statut : à venir**
+**Statut : implémentation locale/backend virtuel terminée ; validations matérielles `[ ]`**
 
-- MIDI/HID, mapping JSON versionné hot-reload, MIDI Learn, LED feedback, écrans jogwheel Pioneer/Denon/Numark
-- Lua 5.4 sandboxé, API deck/fx, quota d'instructions
-- DVS Serato/Traktor/VirtualDJ, entrée phono, précision < 2 ms
-- Critères : contrôleur MIDI mock end-to-end, MIDI Learn persisté, DVS < 2 ms.
+- [x] MIDI/HID abstraits + backend virtuel, parseur MIDI, mapping JSON versionné hot-reload, MIDI Learn persistant, LED feedback, écrans jogwheel Pioneer/Denon/Numark (trames locales documentées) ; UI panneau Contrôleurs.
+- [x] Lua 5.4 sandboxé (`mlua`, ADR-016), API deck/fx/sampler, quota d'instructions, actions hors callback.
+- [x] DVS synthétique Serato/Traktor/VirtualDJ (`src/dvs.rs`), position/pitch/speed/confidence/format, sans allocation dans le décodeur.
+- [x] Critères automatisés : DDJ-400 virtuel end-to-end, MIDI Learn persisté, scripts Lua sandboxés, DVS synthétique ±1 ms, `no_alloc`.
+- [ ] Validations réelles : DDJ-400/LEDs/écrans physiques, entrée phono et timecode réel Serato/Traktor/VirtualDJ, latence DVS < 2 ms, backends `midir`/`hidapi` (ADR-017).
+- Détail : [`docs/phase-5-todo.md`](phase-5-todo.md).
 
 ## Phase 6 — Enregistrement, Broadcast, Vidéo, Karaoké
 

@@ -171,3 +171,11 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms) → MasterDevice
 - Les Stems (`src/audio/stems.rs`) fournissent le fenetrage OLA 2 s / overlap 0,5 s, 4 bus et `StemsMixer` prealloue (EQ/filtre/gain par stem, mode Stems EQ). Le separateur est un trait ; le repli deterministe sert aux tests. Demucs ONNX Runtime n'est pas embarque (ADR-014).
 - Ordre du callback par bloc : rendu des 4 decks -> EQ -> filtre -> effets deck -> mixage A/B + C/D + volume master -> sampler -> effets master -> limiteur master -> cue limiter. Le limiteur master reste toujours le dernier etage.
 - `tests/no_alloc.rs` couvre le rendu avec effets actifs et sampler actif.
+
+## Contrôleurs, scripts Lua et DVS (Phase 5)
+
+- `src/controller/` definit les traits `MidiBackend` et `HidBackend` avec des backends virtuels en memoire (`VirtualMidiBackend`, `VirtualHidBackend`) ; aucun backend materiel (`midir`/`hidapi`) n'est compile par defaut (ADR-017, CI sans libudev).
+- `MidiInput` et `HidInput` exposent enumeration, ouverture, polling et envoi. Le mapping JSON versionne (`version: 1`) vit dans `MappingStore` avec sauvegarde atomique par fichier, MIDI Learn (`arm_learn` puis `handle_message`) et rechargement a chaud (`reload_if_changed`).
+- Les ecrans jogwheel Pioneer/Denon/Numark utilisent des trames locales documentees et `display_text` ; les LED sortent via `send_led_feedback` (Note On 127 / Note Off 0).
+- `LuaSandbox` (`mlua 0.12.3`, Lua 5.4 vendored, ADR-016) retire os/io/package/debug/dofile/loadfile/load/require/coroutine/string.dump, expose deck/fx/sampler et applique un quota d'instructions par hook. Les callbacks produisent des `ScriptAction` consommees hors callback audio.
+- `src/dvs.rs` genere et decode un timecode stereo synthetique en quadrature (Serato 1 kHz, Traktor 2 kHz, VirtualDJ 1,5 kHz) : `DvsDecoder::process_block` est sans allocation, retourne position/pitch/vitesse/confiance/format et ignore silence/NaN/entree impaire. Les protocoles reels et l'entree phono restent a valider.

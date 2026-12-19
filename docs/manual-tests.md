@@ -571,6 +571,43 @@ La Phase 1 est validée lorsque :
 
 **Statut : tests automatisés verts ; validation matérielle 30 min non exécutée.**
 
+## Phase 5 — Matériel : MIDI/HID, Lua sandboxé, DVS (validations réelles non exécutées)
+
+**Statut : code, backend virtuel et tests automatisés verts en local ; scénarios matériels ci-dessous non exécutés.**
+
+### MT-P5-01 — Contrôleur MIDI/HID virtuel puis DDJ-400 réel, Learn, LED et écrans
+
+**Prérequis** : sortie audio active, DDJ-400 (ou contrôleur compatible) branché, `midir`/`hidapi` intégrés via ADR-017, écrans et LEDs fonctionnels.
+
+1. Dans le panneau Contrôleurs, vérifier le backend virtuel DDJ-400 : simuler Note 11 (lecture deck A), CC 7 (pitch), CC 20 (effet) et Note 36 (sampler) ; les actions doivent suivre le mapping JSON et être journalisées sans allocation dans le callback audio.
+2. MIDI Learn : armer « Lecture Deck A » ou un effet, envoyer un Note/CC physique, vérifier l'écriture du JSON puis recharger l'application et confirmer que le contrôle fonctionne toujours.
+3. Modifier le fichier de mapping hors application et vérifier le hot-reload ; tester LED feedback (Note On/Off) et les écrans Pioneer/Denon/Numark sur matériel réel.
+4. Simuler/injecter des rapports HID et vérifier la détection d'événements ; sur matériel, vérifier l'énumération des ports et l'absence de messages perdus.
+5. Tests automatisés : `tests/controller_phase5.rs` (DDJ-400 virtuel, Learn persistant, hot-reload, LEDs, écrans 3 marques, HID virtuel).
+
+**Statut : non exécuté sur matériel réel ; tests d'intégration virtuels verts en local (ADR-017).**
+
+### MT-P5-02 — Scripts Lua 5.4 sandboxés et quota d'instructions
+
+**Prérequis** : feature `controllers`/`app`, script dans le panneau Contrôleurs.
+
+1. Exécuter un script `on_event` qui mappe des événements contrôleur virtuels vers `deck.play`, `deck.setPitch`, `fx.setParam`, `sampler.trigger` ; vérifier les actions produites hors callback audio.
+2. Vérifier que `os`, `io`, `package`, `debug`, `dofile`, `loadfile`, `load` et `require` sont indisponibles ; lancer une boucle infinie et vérifier l'arrêt par quota d'instructions sans figer l'UI.
+3. Tests automatisés : `controller::lua` (globals retirés, boucle infinie stoppée, mapping événements, bornage) et `tests/controller_phase5.rs`.
+
+**Statut : non exécuté avec des scripts utilisateur réels ; tests automatisés verts en local (ADR-016).**
+
+### MT-P5-03 — DVS : timecode synthétique et validation réelle Serato/Traktor/VirtualDJ
+
+**Prérequis** : platine vinyle/CDJ ou source timecode réelle, carte phono/sortie casque, protocoles réels disponibles.
+
+1. Dans le panneau Contrôleurs, générer 1 s de timecode synthétique pour Serato, Traktor et VirtualDJ (vitesses 0,5/1,0/1,5) et vérifier position, pitch, vitesse et confiance ; le décodeur ne doit pas allouer.
+2. Sur matériel réel, brancher l'entrée phono et vérifier le décodage des timecodes Serato/Traktor/VirtualDJ, la précision < 2 ms, le scratch, la face A/B et l'absence de saut de position.
+3. Couper le signal et vérifier que la position reste stable sans saut ; ajouter du bruit et vérifier la confiance.
+4. Tests automatisés : `dvs` (3 formats ±1 ms, streaming, bruit, silence/NaN) et `tests/no_alloc.rs` (test DVS).
+
+**Statut : synthétique et `no_alloc` verts ; protocoles réels, carte phono et entrée matérielle non implémentés/validés.**
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
@@ -581,5 +618,5 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase 2 - Précision et performance | MT-P2-01 à MT-P2-08 ci-dessus |
 | Phase 3 — Bibliothèque et streaming | Scénarios MT-P3-01 à MT-P3-05 ci-dessus |
 | Phase 4 — Effets, sampler, stems | MT-P4-01 à MT-P4-04 ci-dessus ; validations réelles (CPU, écoute, SNR Demucs, stabilité 30 min) à exécuter sur matériel |
-| Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |
+| Phase 5 — Matériel | MT-P5-01 à MT-P5-03 ci-dessus ; validations réelles (DDJ-400/LEDs/écrans, carte phono, timecodes propriétaires, latence < 2 ms) à exécuter sur matériel |
 | Phase 6 — Enregistrement, vidéo, broadcast | WAV/MP3/FLAC et cue, Icecast/Shoutcast, lecture vidéo et karaoké, synchronisation audio/vidéo ±1 frame |
