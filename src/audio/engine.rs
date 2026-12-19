@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::deck::{sync_deck_pair, Deck};
+use crate::dsp::effects::{EffectChain, EffectKind, EFFECT_SLOTS};
 use crate::dsp::{gains, BipolarFilter, CrossfaderCurve, EqBand, Limiter, Meter, ThreeBandEq};
 
 const MAX_BLOCK: usize = 2048;
@@ -90,6 +91,12 @@ pub struct EngineShared {
     eq_gain_db: [[AtomicU32; 3]; 2],
     filter_knob: [AtomicU32; 2],
     filter_resonance: [AtomicU32; 2],
+    deck_effect_kind: [[AtomicU8; EFFECT_SLOTS]; 2],
+    deck_effect_amount: [[AtomicU32; EFFECT_SLOTS]; 2],
+    deck_effect_mix: [[AtomicU32; EFFECT_SLOTS]; 2],
+    master_effect_kind: [AtomicU8; EFFECT_SLOTS],
+    master_effect_amount: [AtomicU32; EFFECT_SLOTS],
+    master_effect_mix: [AtomicU32; EFFECT_SLOTS],
     master_peak: AtomicU32,
     master_rms: AtomicU32,
     cue_peak: AtomicU32,
@@ -129,6 +136,22 @@ impl EngineShared {
                 AtomicU32::new(0.0_f32.to_bits()),
                 AtomicU32::new(0.0_f32.to_bits()),
             ],
+            deck_effect_kind: [
+                [const { AtomicU8::new(EffectKind::Bypass.as_index()) }; EFFECT_SLOTS],
+                [const { AtomicU8::new(EffectKind::Bypass.as_index()) }; EFFECT_SLOTS],
+            ],
+            deck_effect_amount: [
+                [const { AtomicU32::new(0.5_f32.to_bits()) }; EFFECT_SLOTS],
+                [const { AtomicU32::new(0.5_f32.to_bits()) }; EFFECT_SLOTS],
+            ],
+            deck_effect_mix: [
+                [const { AtomicU32::new(0.0_f32.to_bits()) }; EFFECT_SLOTS],
+                [const { AtomicU32::new(0.0_f32.to_bits()) }; EFFECT_SLOTS],
+            ],
+            master_effect_kind: [const { AtomicU8::new(EffectKind::Bypass.as_index()) };
+                EFFECT_SLOTS],
+            master_effect_amount: [const { AtomicU32::new(0.5_f32.to_bits()) }; EFFECT_SLOTS],
+            master_effect_mix: [const { AtomicU32::new(0.0_f32.to_bits()) }; EFFECT_SLOTS],
             master_peak: AtomicU32::new(0.0_f32.to_bits()),
             master_rms: AtomicU32::new(0.0_f32.to_bits()),
             cue_peak: AtomicU32::new(0.0_f32.to_bits()),
@@ -329,6 +352,62 @@ impl EngineHandle {
             .store(resonance.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// Configure un emplacement d'effet de platine.
+    pub fn set_deck_effect(
+        &self,
+        deck: usize,
+        slot: usize,
+        kind: EffectKind,
+        amount: f32,
+        mix: f32,
+    ) {
+        let deck = deck.min(1);
+        let slot = slot.min(EFFECT_SLOTS - 1);
+        self.shared.deck_effect_kind[deck][slot].store(kind.as_index(), Ordering::Relaxed);
+        store_f32(
+            &self.shared.deck_effect_amount[deck][slot],
+            amount.clamp(0.0, 1.0),
+        );
+        store_f32(
+            &self.shared.deck_effect_mix[deck][slot],
+            mix.clamp(0.0, 1.0),
+        );
+    }
+
+    /// Lit la configuration d'un emplacement d'effet de platine.
+    pub fn deck_effect(&self, deck: usize, slot: usize) -> (EffectKind, f32, f32) {
+        let deck = deck.min(1);
+        let slot = slot.min(EFFECT_SLOTS - 1);
+        (
+            EffectKind::from_index(
+                self.shared.deck_effect_kind[deck][slot].load(Ordering::Relaxed),
+            ),
+            load_f32(&self.shared.deck_effect_amount[deck][slot]),
+            load_f32(&self.shared.deck_effect_mix[deck][slot]),
+        )
+    }
+
+    /// Configure un emplacement d'effet master.
+    pub fn set_master_effect(&self, slot: usize, kind: EffectKind, amount: f32, mix: f32) {
+        let slot = slot.min(EFFECT_SLOTS - 1);
+        self.shared.master_effect_kind[slot].store(kind.as_index(), Ordering::Relaxed);
+        store_f32(
+            &self.shared.master_effect_amount[slot],
+            amount.clamp(0.0, 1.0),
+        );
+        store_f32(&self.shared.master_effect_mix[slot], mix.clamp(0.0, 1.0));
+    }
+
+    /// Lit la configuration d'un emplacement d'effet master.
+    pub fn master_effect(&self, slot: usize) -> (EffectKind, f32, f32) {
+        let slot = slot.min(EFFECT_SLOTS - 1);
+        (
+            EffectKind::from_index(self.shared.master_effect_kind[slot].load(Ordering::Relaxed)),
+            load_f32(&self.shared.master_effect_amount[slot]),
+            load_f32(&self.shared.master_effect_mix[slot]),
+        )
+    }
+
     /// Dernier instantané des vu-mètres.
     pub fn meters(&self) -> MeterSnapshot {
         MeterSnapshot {
@@ -460,6 +539,8 @@ pub struct Engine {
     decks: [Deck; 2],
     equalizers: [ThreeBandEq; 2],
     filters: [BipolarFilter; 2],
+    deck_effects: [EffectChain<EFFECT_SLOTS>; 2],
+    master_effects: EffectChain<EFFECT_SLOTS>,
     limiter: Limiter,
     cue_limiter: Limiter,
     master_meter: Meter,
@@ -489,6 +570,8 @@ impl Engine {
                 BipolarFilter::new(sample_rate),
                 BipolarFilter::new(sample_rate),
             ],
+            deck_effects: std::array::from_fn(|_| EffectChain::new(sample_rate)),
+            master_effects: EffectChain::new(sample_rate),
             limiter: Limiter::new(sample_rate),
             cue_limiter: Limiter::new(sample_rate),
             master_meter: Meter::new(sample_rate),
@@ -577,6 +660,7 @@ impl Engine {
             gains(curve, crossfader)
         };
         let master_volume = load_f32(&self.shared.master_volume);
+        let mut deck_bpms = [120.0_f32; 2];
         for deck_index in 0..2 {
             self.decks[deck_index].set_volume(load_f32(&self.shared.deck_volume[deck_index]));
             for band in [EqBand::Low, EqBand::Mid, EqBand::High] {
@@ -588,7 +672,29 @@ impl Engine {
             self.filters[deck_index].set_knob(load_f32(&self.shared.filter_knob[deck_index]));
             self.filters[deck_index]
                 .set_resonance(load_f32(&self.shared.filter_resonance[deck_index]));
+            deck_bpms[deck_index] = self.shared.track_bpm(deck_index).unwrap_or(120.0);
+            for slot in 0..EFFECT_SLOTS {
+                let kind = EffectKind::from_index(
+                    self.shared.deck_effect_kind[deck_index][slot].load(Ordering::Relaxed),
+                );
+                let amount = load_f32(&self.shared.deck_effect_amount[deck_index][slot]);
+                let mix = load_f32(&self.shared.deck_effect_mix[deck_index][slot]);
+                self.deck_effects[deck_index].set_slot(slot, kind, amount, mix);
+            }
         }
+        for slot in 0..EFFECT_SLOTS {
+            let kind = EffectKind::from_index(
+                self.shared.master_effect_kind[slot].load(Ordering::Relaxed),
+            );
+            let amount = load_f32(&self.shared.master_effect_amount[slot]);
+            let mix = load_f32(&self.shared.master_effect_mix[slot]);
+            self.master_effects.set_slot(slot, kind, amount, mix);
+        }
+        let master_bpm = self
+            .shared
+            .track_bpm(0)
+            .or_else(|| self.shared.track_bpm(1))
+            .unwrap_or(120.0);
 
         let mut offset = 0;
         while offset < frames {
@@ -606,10 +712,19 @@ impl Engine {
                     self.equalizers[1].process_stereo(deck_b_left, deck_b_right);
                 let (a_left, a_right) = self.filters[0].process_stereo(a_left, a_right);
                 let (b_left, b_right) = self.filters[1].process_stereo(b_left, b_right);
+                let (a_left, a_right) =
+                    self.deck_effects[0].process_stereo(a_left, a_right, deck_bpms[0]);
+                let (b_left, b_right) =
+                    self.deck_effects[1].process_stereo(b_left, b_right, deck_bpms[1]);
                 self.cue_l[index] = b_left;
                 self.cue_r[index] = b_right;
-                self.master_l[index] = (a_left * gain_a + b_left * gain_b) * master_volume;
-                self.master_r[index] = (a_right * gain_a + b_right * gain_b) * master_volume;
+                let mixed_left = (a_left * gain_a + b_left * gain_b) * master_volume;
+                let mixed_right = (a_right * gain_a + b_right * gain_b) * master_volume;
+                let (mixed_left, mixed_right) =
+                    self.master_effects
+                        .process_stereo(mixed_left, mixed_right, master_bpm);
+                self.master_l[index] = mixed_left;
+                self.master_r[index] = mixed_right;
             }
             self.limiter
                 .process(&mut self.master_l[..count], &mut self.master_r[..count]);
@@ -875,6 +990,41 @@ mod tests {
         engine.render(&mut master, &mut cue);
         assert_eq!(master.len(), (MAX_BLOCK + 32) * 2);
         assert_eq!(cue.len(), (MAX_BLOCK + 32) * 2);
+    }
+
+    #[test]
+    fn effect_settings_are_clamped_and_visible() {
+        let (_engine, handle) = Engine::new(48_000.0);
+        handle.set_deck_effect(0, 0, EffectKind::Echo, 2.0, -1.0);
+        assert_eq!(handle.deck_effect(0, 0), (EffectKind::Echo, 1.0, 0.0));
+        handle.set_master_effect(2, EffectKind::Filter, 0.5, 0.7);
+        assert_eq!(handle.master_effect(2), (EffectKind::Filter, 0.5, 0.7));
+    }
+
+    #[test]
+    fn deck_effect_changes_output_and_limiter_stays_last() {
+        let (mut engine, handle) = engine_with_tone(48_000.0, 0.25);
+        handle.set_crossfader(0.0);
+        handle.set_deck_effect(0, 0, EffectKind::Noise, 1.0, 1.0);
+        let mut master = vec![0.0; 2 * 4_800];
+        let mut cue = vec![0.0; 2 * 4_800];
+        engine.render(&mut master, &mut cue);
+        assert!(master.iter().any(|sample| sample.abs() > 0.01));
+        let peak = master.iter().fold(0.0_f32, |acc, s| acc.max(s.abs()));
+        assert!(peak <= engine.limiter.ceiling() + 1e-6, "peak = {peak}");
+    }
+
+    #[test]
+    fn master_effect_is_applied_before_limiter() {
+        let (mut engine, handle) = engine_with_tone(48_000.0, 0.25);
+        handle.set_crossfader(0.0);
+        handle.set_master_effect(0, EffectKind::Noise, 1.0, 1.0);
+        let mut master = vec![0.0; 2 * 4_800];
+        let mut cue = vec![0.0; 2 * 4_800];
+        engine.render(&mut master, &mut cue);
+        assert!(master.iter().any(|sample| sample.abs() > 0.01));
+        let peak = master.iter().fold(0.0_f32, |acc, s| acc.max(s.abs()));
+        assert!(peak <= engine.limiter.ceiling() + 1e-6, "peak = {peak}");
     }
 
     #[test]

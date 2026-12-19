@@ -522,6 +522,23 @@ La Phase 1 est validée lorsque :
 
 **Résultat attendu** : OAuth/cache/recherche/lecture réels fonctionnels et avertissement visible. **Statut : non exécuté (identifiants/réseau/yt-dlp requis) ; tests unitaires OAuth PKCE/URL/échange/refresh, chiffrement tokens/cache, API YouTube et runner yt-dlp mockés verts ; avertissement CGU compilé dans l'UI.**
 
+## Phase 4 — effets (4.1 implémenté, validations réelles non exécutées)
+
+**Statut : validations automatisées vertes ; scénarios réels ci-dessous non exécutés** (matériel audio et mesure CPU requis). Les 15 effets internes, le chaînage 3 slots/deck + 3 master et l'UI sont branchés ; VST3/AU, le sampler 4.2, les stems IA 4.3 et le mode 4 platines 4.4 ne sont pas implémentés.
+
+### MT-P4-01 — Effets deck et master : écoute, dry/wet, limiteur et CPU
+
+**Prérequis** : deux morceaux chargés sur A/B, sortie audio fonctionnelle, moyen de mesurer la charge CPU du processus audio, sortie master enregistrable ou écoutable au casque.
+
+1. Sur chaque deck, activer les 3 slots avec des types différents parmi les 15 effets et régler Qté/Mix de 0 à 100 %. Écouter chaque type sur chaque deck puis sur le master : Bypass et Mix à 0 restituent le signal sec ; un effet actif avec Qté/Mix > 0 produit un changement audible, non silencieux et non saturé.
+2. Vérifier les 15 types : Filter (passe-bas/passe-haut), Noise (bruit filtré), Jet/Space/Flanger/Phaser (modulations), Echo/Delay/Reverb (retards/queue), Bitcrusher/Gate, Roll/Spiral/Trans synchronisés au BPM du deck (120 BPM par défaut sans analyse).
+3. Pendant la lecture, alterner Bypass ↔ effet actif et déplacer rapidement Qté/Mix : aucun clic, drop, xrun ni saturation. Même avec 3 effets master à 100 % wet et volume master élevé, aucun dépassement au-delà du plafond brickwall (-0,3 dBFS) : le limiteur reste le dernier étage.
+4. Mesurer l'utilisation CPU du thread audio avec 3 effets actifs par deck + 3 effets master actifs à 48 kHz et buffer réel : objectif < 5 % du CPU de la machine de référence. Le test automatisé `cargo test --locked --all-targets --features audio,ui` couvre l'absence d'allocation (`engine_render_with_active_effects_does_not_allocate`).
+5. Changer de périphérique ou couper/rétablir la sortie pendant les effets : pas de panic, compteurs d'erreurs/xruns cohérents, replay propre après reprise.
+6. VST3/AU sandboxé : non implémenté ; scénario à rédiger avec l'ADR/licence lors de l'ajout.
+
+**Résultat attendu** : les 15 effets et le chaînage réagissent de façon audible et contrôlée, sans clic/saturation/drop, limiteur toujours dernier, CPU audio < 5 %. **Statut : non exécuté manuellement ; tests unitaires DSP, tests moteur et test `no_alloc` verts en local (voir `docs/reviews/2026-12-19-phase-4-effets.md`).**
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
@@ -531,6 +548,6 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
 | Phase 2 - Précision et performance | MT-P2-01 à MT-P2-08 ci-dessus |
 | Phase 3 — Bibliothèque et streaming | Scénarios MT-P3-01 à MT-P3-05 ci-dessus |
-| Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
+| Phase 4 — Effets, sampler, stems | MT-P4-01 effets ci-dessus ; scénarios sampler 16 pads, séparation Demucs/EQ stems et mode 4 platines à rédiger lors de leur implémentation (non implémentés) |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |
 | Phase 6 — Enregistrement, vidéo, broadcast | WAV/MP3/FLAC et cue, Icecast/Shoutcast, lecture vidéo et karaoké, synchronisation audio/vidéo ±1 frame |

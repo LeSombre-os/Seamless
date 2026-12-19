@@ -47,7 +47,7 @@ Seamless V2 est une application desktop native en Rust, local-first, organisée 
 
 | Module | Responsabilité | Phase |
 | --- | --- | --- |
-| `dsp` | biquads, EQ 3 bandes, filtre bipolaire, crossfader, limiteur, meters | 1 |
+| `dsp` | biquads, EQ 3 bandes, filtre bipolaire, crossfader, limiteur, meters, effets préalloués | 1, 4 |
 | `deck` | consommation du ring buffer, état de lecture, underruns, `PlaybackControl` atomique, contrôleur de sync PI | 1–2 |
 | `audio` | backends cpal, décodage Symphonia + seek, moteur de mixage, worker time-stretch Signalsmith, historique scratch | 1–4 |
 | `analysis` | BPM, beatgrid, tonalité, énergie, forme d'onde | 1–2 |
@@ -129,6 +129,24 @@ L'analyse fournit `first_beat_seconds` (phase la plus probable de l'enveloppe d'
 - Chemins via les répertoires standard de l'OS (`XDG_*`, `AppData`, `Library`) — jamais de chemin absolu hardcodé.
 - Écritures atomiques (ID3, fichiers temporaires) ; fichiers audio personnels toujours en lecture seule.
 - Cache YouTube chiffré AES-GCM, tokens OAuth chiffrés XSalsa20Poly1305 compatible libsodium ; clés 32 octets fournies par l'appelant et jamais stockées en base (protection de la clé maîtresse via trousseau OS à brancher).
+
+## Flux audio Phase 4 (4.1 effets)
+
+```
+Deck : EQ 3 bandes → filtre bipolaire → effets du deck (3 slots, dry/wet) ──► cue B (post-effets deck)
+                                                │
+                                                ▼
+Mixage crossfader A/B/Thru × volume master → effets master (3 slots, dry/wet)
+                                                │
+                                                ▼
+Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms) → MasterDevice
+```
+
+- `src/dsp/effects.rs` implémente `EffectKind` (Bypass + 15 effets), `EffectSlot` et `EffectChain<const N: usize>` avec buffers, filtres et états alloués à la construction ; aucun buffer n'est créé ni libéré dans `Engine::render`.
+- `EngineHandle::set_deck_effect`/`set_master_effect` publient type, Qté et Mix par atomiques dans `EngineShared` ; le callback les relit par bloc. Les effets rythmiques utilisent le BPM du deck publié par `track_bpm()` (120 par défaut).
+- Les 3 effets de chaque deck sont appliqués après EQ/filtre et avant le cue B ; les 3 effets master sont appliqués après le mixage et **avant** le limiteur brickwall, qui reste toujours le dernier étage de la chaîne master.
+- Validation locale automatisée : tests DSP (bypass transparent, chaque effet borné/non silencieux), tests moteur (paramètres bornés, effet actif audible, limiteur dernier) et test `no_alloc` avec 3 effets/deck + 3 master actifs. Les validations réelles d'écoute, de CPU < 5 % et de stabilité restent à faire (`MT-P4-01`, `docs/phase-4-todo.md`).
+- 4.2 sampler, 4.3 stems Demucs ONNX et 4.4 mode 4 platines ne sont pas encore implémentés ; l'hôte VST3/AU sandboxé reste à concevoir (ADR/licence).
 
 ## Sécurité et vie privée
 

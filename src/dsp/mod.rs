@@ -2,6 +2,7 @@
 
 pub mod biquad;
 pub mod crossfader;
+pub mod effects;
 pub mod eq;
 pub mod filter;
 pub mod limiter;

@@ -18,6 +18,7 @@ use crate::deck::{
     slice_range, HotCueBank, LoopRoll, PlaybackControl, SlipClock, SyncController, HOT_CUE_SLOTS,
     SLICER_SLICES,
 };
+use crate::dsp::effects::EffectKind;
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::library::automix::{plan_automix, TransitionMode};
 use crate::library::youtube::YOUTUBE_MUSIC_TERMS_WARNING;
@@ -85,6 +86,9 @@ struct DeckUi {
     eq_db: [f32; 3],
     filter_knob: f32,
     resonance: f32,
+    effect_kind: [EffectKind; 3],
+    effect_amount: [f32; 3],
+    effect_mix: [f32; 3],
 }
 
 impl DeckUi {
@@ -122,6 +126,9 @@ impl DeckUi {
             eq_db: [0.0; 3],
             filter_knob: 0.0,
             resonance: 0.0,
+            effect_kind: [EffectKind::Bypass; 3],
+            effect_amount: [0.5; 3],
+            effect_mix: [0.0; 3],
         }
     }
 
@@ -866,7 +873,7 @@ impl SeamlessApp {
     fn top_bar(&mut self, ui: &mut egui::Ui, start_requested: &mut bool) {
         ui.horizontal(|ui| {
             ui.heading(egui::RichText::new("SEAMLESS").strong());
-            ui.label("Phase 3");
+            ui.label("Phase 4");
             ui.separator();
 
             let mut backends = vec![BackendKind::Default];
@@ -1433,6 +1440,36 @@ impl SeamlessApp {
         {
             engine.set_filter_resonance(index, deck.resonance);
         }
+        ui.separator();
+        ui.label("Effets du deck");
+        for slot in 0..3 {
+            ui.horizontal(|ui| {
+                let previous = deck.effect_kind[slot];
+                egui::ComboBox::from_id_salt(("deck-effect-kind", index, slot))
+                    .selected_text(deck.effect_kind[slot].label())
+                    .show_ui(ui, |ui| {
+                        for kind in EffectKind::ALL {
+                            ui.selectable_value(&mut deck.effect_kind[slot], kind, kind.label());
+                        }
+                    });
+                let mut changed = previous != deck.effect_kind[slot];
+                changed |= ui
+                    .add(egui::Slider::new(&mut deck.effect_amount[slot], 0.0..=1.0).text("Qté"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut deck.effect_mix[slot], 0.0..=1.0).text("Mix"))
+                    .changed();
+                if changed {
+                    engine.set_deck_effect(
+                        index,
+                        slot,
+                        deck.effect_kind[slot],
+                        deck.effect_amount[slot],
+                        deck.effect_mix[slot],
+                    );
+                }
+            });
+        }
         if let Some(error) = &deck.error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -1511,6 +1548,34 @@ impl SeamlessApp {
             }
         });
         let meters = self.engine.meters();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Effets master");
+            for slot in 0..3 {
+                let (mut kind, mut amount, mut mix) = self.engine.master_effect(slot);
+                let mut changed = false;
+                egui::ComboBox::from_id_salt(("master-effect-kind", slot))
+                    .selected_text(kind.label())
+                    .show_ui(ui, |ui| {
+                        for option in EffectKind::ALL {
+                            if ui
+                                .selectable_value(&mut kind, option, option.label())
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+                changed |= ui
+                    .add(egui::Slider::new(&mut amount, 0.0..=1.0).text("Qté"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut mix, 0.0..=1.0).text("Mix"))
+                    .changed();
+                if changed {
+                    self.engine.set_master_effect(slot, kind, amount, mix);
+                }
+            }
+        });
         ui.horizontal(|ui| {
             ui.label(format!(
                 "Master peak {:.0}% · RMS {:.0}%",
@@ -1592,10 +1657,10 @@ impl eframe::App for SeamlessApp {
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 3 : hot cues et beatgrid persistés en SQLite, bibliothèque avec import, recherche, \
-                     tri, crates, playlists smart, suggestions Camelot/BPM et automix. YouTube Music : \
-                     avertissement CGU affiché, OAuth/yt-dlp non exécutés sans identifiants et réseau. \
-                     Déposez un fichier audio ou saisissez un chemin.",
+                    "Phase 4 : 3 effets par deck et 3 effets master (filtre, bruit, Jet/Space, écho/delay, \
+                     réverbération, flanger, phaser, bitcrusher, gate, roll, spiral, trans), dry/wet, \
+                     limiteur brickwall toujours dernier. Sampler, stems IA et 4 platines à venir ; \
+                     validations matérielles/CPU restent à faire. Déposez un fichier audio ou saisissez un chemin.",
                 )
                 .small()
                 .weak(),

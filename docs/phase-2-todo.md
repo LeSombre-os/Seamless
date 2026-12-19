@@ -134,3 +134,9 @@ MT-P1-05, MT-P1-06, MT-P1-07, MT-P1-08.
 - [ ] **Validation réelle multi-redémarrages** des hot cues/beatgrid SQLite et de
   la migration unique du TSV `seamless/hot_cues.tsv` (tests unitaires/intégration
   verts en mémoire et fichier temporaire).
+- [ ] **Audit/licences final** : `cargo metadata` ne trouve aucune GPL imposée
+  (`r-efi 7.2.0` : MIT OR Apache-2.0 OR LGPL-2.1-or-later ; `self_cell 1.3.0` :
+  Apache-2.0 OR GPL-2.0-only) ; choisir explicitement MIT/Apache-2.0 et
+  Apache-2.0 et documenter l'audit (cargo-deny/cargo-about) avant distribution.
+  Vérifié localement le 2026-12-19 : aucun secret ni chemin absolu hors fixture
+  de test factice.

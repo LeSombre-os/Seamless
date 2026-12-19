@@ -96,6 +96,32 @@ fn attach_and_stop_do_not_deallocate_in_callback() {
 }
 
 #[test]
+fn engine_render_with_active_effects_does_not_allocate() {
+    use seamless::dsp::effects::EffectKind;
+
+    let (mut engine, handle) = Engine::new(48_000.0);
+    for slot in 0..3 {
+        let kind = [EffectKind::Filter, EffectKind::Echo, EffectKind::Bitcrusher][slot];
+        handle.set_deck_effect(0, slot, kind, 0.8, 1.0);
+        handle.set_deck_effect(1, slot, EffectKind::Flanger, 0.8, 1.0);
+        handle.set_master_effect(slot, kind, 0.8, 1.0);
+    }
+    let mut master = vec![0.0_f32; 512];
+    let mut cue = vec![0.0_f32; 512];
+    engine.render(&mut master, &mut cue);
+    start_measure();
+    for _ in 0..100 {
+        engine.render(&mut master, &mut cue);
+    }
+    let (allocations, deallocations) = stop_measure();
+    assert_eq!(allocations, 0, "le callback audio a alloué avec les effets");
+    assert_eq!(
+        deallocations, 0,
+        "le callback audio a désalloué avec les effets"
+    );
+}
+
+#[test]
 fn engine_render_with_stretch_worker_does_not_allocate() {
     const SAMPLE_RATE: u32 = 48_000;
     const SOURCE_FRAMES: usize = 24_000;
