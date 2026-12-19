@@ -104,7 +104,33 @@ MT-P1-05, MT-P1-06, MT-P1-07, MT-P1-08.
   `MT-P2-01` à `MT-P2-08` de `docs/manual-tests.md` non exécutés matériellement.
   En particulier : écoute réelle Key Lock/brake/scratch, latence périphérique,
   xruns 10 min, 60 FPS, ASIO/JACK, corpus réel, redémarrages multi-session, tests
-  deux decks simulés avec latence, et les mineurs P2-m2 à P2-m5 (dont P2-m4 chargement
-  silencieux des hot cues et P2-m5 `BeatGrid::set_first_beat`). La migration SQLite
-  des hot cues/beatgrid est engagée en Phase 3 (socle de base seulement ; l'UI utilise
-  encore le TSV).
+  deux decks simulés avec latence. Depuis, les correctifs Phase 2 inclus dans le
+  commit Phase 3 règlent P2-m5 (`BeatGrid::set_first_beat` refuse de franchir
+  l'ancre suivante, test dédié) et la collision de fichier temporaire TSV de
+  P2-m4 (compteur atomique) ; le chargement d'un TSV illisible reste silencieux
+  (limite documentée). La migration SQLite des hot cues/beatgrid et l'import
+  unique du TSV sont désormais branchés dans l'UI.
+
+## 5. Vérifications Phase 3 impossibles ici (à faire plus tard)
+
+- [ ] **Import réel d'un corpus de 10 000 fichiers** : durée < 2 min et base
+  SQLite < 500 Mo à mesurer (les tests utilisent des fichiers factices et des
+  transports simulés).
+- [ ] **ID3v2.3/2.4 et pochettes sur fichiers réels** : qualité des tags, APIC et
+  récupération MusicBrainz/Cover Art Archive réelle (le réseau est mocké en test).
+- [ ] **OAuth Google et YouTube Data réels** : consentement navigateur, échange
+  de code, refresh, recherche et playlists (PKCE/URL/échange testés avec mocks).
+- [ ] **`yt-dlp` réel** : résolution d'un flux YouTube Music en sous-processus
+  sans shell, erreurs réseau propres, absence de contournement DRM.
+- [ ] **Écoute automix de 5 morceaux** : absence de silence/clic et transitions
+  fade/cut/tempo match en lecture audio réelle ; le plan est testé et l'UI ne
+  fait qu'afficher le nombre de transitions (lecture automix non branchée).
+- [ ] **Protection de la clé maîtresse** : les tokens/cache sont chiffrés avec
+  une clé 32 octets fournie par l'appelant ; le stockage trousseau OS n'est pas
+  branché.
+- [ ] **UI 60 FPS avec panneau Bibliothèque**, glisser-déposer vers la
+  bibliothèque, gestion complète des crates/playlists (membres, suppression,
+  édition) : UI volontairement minimale pour cette phase.
+- [ ] **Validation réelle multi-redémarrages** des hot cues/beatgrid SQLite et de
+  la migration unique du TSV `seamless/hot_cues.tsv` (tests unitaires/intégration
+  verts en mémoire et fichier temporaire).

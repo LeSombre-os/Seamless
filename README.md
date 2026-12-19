@@ -8,8 +8,8 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 
 - **Phase 0 — Fondations** : squelette Rust, CI 3 OS, documentation et stratégie de dépôt.
 - **Phase 1 — Cœur audio, UI minimale, analyse** : deux platines, mixage EQ/filtre/crossfader, limiteur brickwall (master + cue), décodage Symphonia, analyse BPM/tonalité/forme d'onde en streaming et interface egui. CI 8/8 verte sur le dernier commit ; les sorties matérielles et les objectifs de latence restent à valider manuellement.
-- **Phase 2 - Précision, time-stretch et performance (en cours)** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable (premier temps, BPM, ancres, tap tempo), hot cues persistés dans un fichier de configuration, Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase (correcteur PI UI, BPM et sélection master Auto/A/B portés par le moteur via `SetTrackInfo`/`SetSync`). La persistance SQLite de la beatgrid reste à faire ; voir [`docs/roadmap.md`](docs/roadmap.md).
-- **Phase 3 — Bibliothèque, YouTube Music, Automix (en cours)** : socle SQLite versionné (`PRAGMA user_version`, migration v1 des tables de bibliothèque, hot cues, beatgrids, historique et réglages) via `rusqlite` 0.44.0 `bundled` (voir `docs/ADR-010-sqlite.md`), chemins de configuration OS ; le branchement de l'UI et l'import de la bibliothèque restent à faire.
+- **Phase 2 — Précision, time-stretch et performance** : time-stretch/Key Lock et pitch ±12 via Signalsmith Stretch (MIT), brake/start configurable, scratch cubique partiel (case + offset), beatgrid éditable persistée en SQLite, hot cues persistés en SQLite (migration unique du TSV historique), Beat Jump ±1/2/4/8/16, loops manuelle In/Out et longueur 1/32→32 temps, Loop Roll, Slip (Flux), Slicer 8 tranches et sync tempo/phase (correcteur PI UI, BPM et sélection master Auto/A/B portés par le moteur via `SetTrackInfo`/`SetSync`). Validations automatisées vertes ; mesures matérielles à faire.
+- **Phase 3 — Bibliothèque, YouTube Music, Automix (API + UI minimale)** : SQLite v2 (`tracks`, pochettes, cache chiffré AES-GCM, tokens OAuth XSalsa20Poly1305), import parallèle avec ID3v2.3/2.4, doublons et pochettes fail-safe, crates/playlists/smart playlists, recherche floue et tri multi-colonnes, suggestions BPM ±3 %/Camelot, historique et plan automix, OAuth PKCE YouTube Music et `yt-dlp` derrière transports mockés, avertissement CGU. UI minimale : import par dossier, recherche/tri, liste avec chargement A/B, création crate/smart, suggestions/automix ; l'import réel d'un corpus 10k, l'écoute automix et les flux OAuth/yt-dlp réels restent à valider (voir `docs/phase-2-todo.md` et `docs/manual-tests.md`).
 - Les phases 3 à 6 sont décrites dans [`docs/roadmap.md`](docs/roadmap.md) et [`docs/SPEC-V2.md`](docs/SPEC-V2.md).
 
 ## Fonctionnalités Phase 1
@@ -31,25 +31,36 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - Brake/start configurable (50–2 000 ms) : rampe de vitesse linéaire dans le worker, sliders par deck et bouton Stop qui freine avant l'arrêt.
 - Beatgrid éditable : premier temps détecté (`first_beat_seconds`), réglage du premier temps et du BPM, ancres multiples au temps courant, suppression d'ancre et tap tempo ; la phase de sync utilise la grille éditée.
 - Seek du décodeur sur demande (`PlaybackControl::request_seek`) avec handshake générationnel décodeur/worker qui vide le ring source et pré-roll STFT Signalsmith de 0,15 s (pour éviter le silence après reset) ; clic dans la waveform et tête de lecture suivant la position.
-- Hot cues (8 pads colorés par deck, nommables, effaçables, persistés par piste dans un fichier TSV du répertoire de configuration `seamless/hot_cues.tsv`), Beat Jump ±1/2/4/8/16 temps et loops (manuelle In/Out, longueur 1/32→32 temps) ; le wrap de boucle passe par un seek qui réinitialise le time-stretch et peut produire un léger raccord.
+- Hot cues (8 pads colorés par deck, nommables, effaçables, persistés par piste en SQLite `seamless/seamless.db` avec migration unique de l'ancien TSV `seamless/hot_cues.tsv`), Beat Jump ±1/2/4/8/16 temps et loops (manuelle In/Out, longueur 1/32→32 temps) ; le wrap de boucle passe par un seek qui réinitialise le time-stretch et peut produire un léger raccord.
 - Loop Roll (1/8→2 temps, retour à la position virtuelle au relâchement), Slip (Flux, horloge virtuelle UI et reprise au seek cible) et Slicer 8 tranches momentanées restaurant la boucle précédente ; Loop Roll/Slicer s'appuient sur la boucle par wrap+seek et le Slip approxime le temps virtuel par temps réel × taux courant.
 
-## Limites connues de la Phase 1 et de la Phase 2 en cours
+## Fonctionnalités Phase 3 (API + UI minimale)
+
+- Bibliothèque SQLite versionnée v2, hot cues et beatgrid persistés par piste, migration unique de l'ancien TSV `seamless/hot_cues.tsv`.
+- Import parallèle par dossier avec ID3v2.3/2.4, empreinte SHA-256, détection de doublons et pochettes MusicBrainz/Cover Art Archive fail-safe (réseau mocké dans les tests).
+- Crates, playlists manuelles/smart (règles BPM, tonalité, énergie, etc.), recherche floue et tri multi-colonnes.
+- Aide à la sélection BPM ±3 %/Camelot compatible, historique et plan automix fade/cut/tempo match.
+- YouTube Music : OAuth PKCE, tokens XSalsa20Poly1305, cache AES-256-GCM, recherche/playlists, `yt-dlp` sans shell derrière un runner mocké, avertissement CGU dans l'UI.
+
+## Limites connues des Phases 1 à 3
 
 - Le seek UI, les hot cues, le Beat Jump, les boucles, le Loop Roll, le Slip et le Slicer passent par `PlaybackControl` ; la commande Seek du deck reste un placeholder. Le ring source est vidé au seek et le pré-roll STFT de 0,15 s évite le silence après reset, mais le ring de sortie du worker peut encore rejouer ~85 ms d'anciens échantillons (y compris au raccord de boucle). Le Slip utilise une horloge virtuelle UI et non les trames rendues par le worker.
-- Les hot cues sont persistés dans `seamless/hot_cues.tsv` (clé = chemin canonique de la piste) ; la migration SQLite et la validation réelle sur plusieurs redémarrages restent à faire en Phase 3.
+- Les hot cues et la beatgrid sont persistés en SQLite (`seamless/seamless.db`) ; l'ancien TSV est importé une fois puis conservé en fallback si la base est indisponible. La validation matérielle multi-redémarrages reste à faire.
+- UI Phase 3 minimale : import par champ dossier, recherche/tri, liste avec chargement A/B, création de crate/smart playlist et boutons suggestions/automix ; glisser-déposer vers la bibliothèque, édition complète des crates/playlists et lecture automix réelle ne sont pas branchés.
+- YouTube Music : OAuth/API/yt-dlp réels et protection de la clé maîtresse hors base restent à valider ; l'UI affiche l'avertissement CGU sans effectuer d'appel réseau.
+- Import réel d'un corpus 10 000 fichiers (< 2 min, DB < 500 Mo), écoute automix de 5 morceaux sans silence/clic, qualité ID3/pochettes sur fichiers réels et 60 FPS UI non mesurés.
 - Le sync de phase utilise une position audible estimée (position source moins la latence du ring de sortie et les latences Signalsmith) et n'intègre le correcteur PI que lorsque les deux platines jouent ; les latences internes Signalsmith sont affichées dans l'UI mais la latence du périphérique n'est pas mesurée et la dérive audio réelle < 1 ms sur 60 s reste à valider.
-- Le cue est le signal du deck B avant crossfader ; le routage casque complet arrive en Phase 2.
+- Le cue est le signal du deck B avant crossfader ; le routage casque complet reste à améliorer.
 - La latence réelle, l'absence d'xrun sur 10 minutes, le rendu à 60 FPS et la précision BPM/tonalité sur un corpus réel doivent être mesurés sur matériel, conformément à [`docs/manual-tests.md`](docs/manual-tests.md).
 - ASIO nécessite le SDK Steinberg et n'est pas compilé par la CI par défaut.
 - La taille de buffer audio n'est pas exposée : cpal choisit la configuration du périphérique.
-- L'analyse est streamée par blocs ; la beatgrid est éditable dans l'UI mais n'est pas encore persistée en base et la gestion ½/×2 reste à faire.
+- La gestion ½/×2 de la beatgrid reste à faire.
 - Les formats autres que WAV ne sont pas couverts par une fixture automatisée ; ils relèvent de `MT-P1-02`.
 
 ## Stack
 
 - **Rust stable**, MSRV 1.95
-- `cpal`, `symphonia`, `signalsmith-stretch`, `rusqlite` (SQLite `bundled`), `eframe`/`egui` (Glow), `rtrb`, `rustfft`
+- `cpal`, `symphonia`, `signalsmith-stretch`, `rusqlite` (SQLite `bundled`), `ureq` (TLS), `serde_json`, `sha2`, `base64`, `rand`, `aes-gcm`, `crypto_secretbox`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`
 - CI : GitHub Actions, matrice Ubuntu / macOS / Windows, `rustfmt`, `clippy`, sanitizers, Miri, couverture ≥ 60 % sur le code testable
 
 ## Démarrage
@@ -74,6 +85,10 @@ ASIO/JACK ne sont pas activés par défaut. Pour ASIO, définir `CPAL_ASIO_DIR` 
 - [`docs/ADR-001-strategie-depot.md`](docs/ADR-001-strategie-depot.md) — branche `V2`
 - [`docs/ADR-003-cpal.md`](docs/ADR-003-cpal.md) — sortie audio
 - [`docs/ADR-009-signalsmith-stretch.md`](docs/ADR-009-signalsmith-stretch.md) — time-stretch (Signalsmith Stretch MIT, remplace RubberBand GPL)
+- [`docs/ADR-010-sqlite.md`](docs/ADR-010-sqlite.md) — SQLite bibliothèque (`rusqlite` bundled)
+- [`docs/ADR-011-http-json.md`](docs/ADR-011-http-json.md) — HTTP/TLS et JSON (`ureq`, `serde_json`)
+- [`docs/ADR-012-crypto-primitives.md`](docs/ADR-012-crypto-primitives.md) — SHA-256, base64url et aléa (`sha2`, `base64`, `rand`)
+- [`docs/ADR-013-chiffrement-local.md`](docs/ADR-013-chiffrement-local.md) — tokens XSalsa20Poly1305 et cache AES-256-GCM
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — architecture cible
 - [`docs/roadmap.md`](docs/roadmap.md) — phases et critères d'acceptation
 - [`docs/manual-tests.md`](docs/manual-tests.md) — scénarios manuels

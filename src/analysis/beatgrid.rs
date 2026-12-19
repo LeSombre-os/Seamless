@@ -54,9 +54,13 @@ impl BeatGrid {
         if !seconds.is_finite() {
             return false;
         }
+        if let Some(next) = self.anchors.get(1) {
+            if seconds >= next.seconds {
+                return false;
+            }
+        }
         if let Some(anchor) = self.anchors.first_mut() {
             anchor.seconds = seconds;
-            self.sort_anchors();
             true
         } else {
             false
@@ -232,6 +236,18 @@ mod tests {
         assert!(grid.add_anchor(1.0, 126.0));
         assert_eq!(grid.anchors().len(), 2);
         assert_eq!(grid.anchors()[1].bpm, 126.0);
+    }
+
+    #[test]
+    fn first_beat_cannot_cross_next_anchor() {
+        let mut grid = BeatGrid::new(0.5, 120.0).expect("grid");
+        assert!(grid.add_anchor(2.0, 128.0));
+        assert!(!grid.set_first_beat(2.0));
+        assert!(!grid.set_first_beat(2.5));
+        assert!((grid.first_beat_seconds() - 0.5).abs() < 1e-9);
+        assert_eq!(grid.anchors()[0].bpm, 120.0);
+        assert!(grid.set_first_beat(1.75));
+        assert!((grid.first_beat_seconds() - 1.75).abs() < 1e-9);
     }
 
     #[test]

@@ -19,6 +19,9 @@ use crate::deck::{
     SLICER_SLICES,
 };
 use crate::dsp::{CrossfaderCurve, EqBand};
+use crate::library::automix::{plan_automix, TransitionMode};
+use crate::library::youtube::YOUTUBE_MUSIC_TERMS_WARNING;
+use crate::library::{default_database_path, Library, PlaylistKind, Track, TrackField, TrackSort};
 use crate::ui::waveform;
 
 const DECODE_RING_SAMPLES: usize = 96_000;
@@ -40,6 +43,7 @@ enum DeckAction {
     Seek(usize, f64),
     SyncChanged,
     SaveCues(usize),
+    SaveBeatgrid(usize),
 }
 
 struct AnalysisMessage {
@@ -193,6 +197,18 @@ pub(crate) struct SeamlessApp {
     sync_last: Instant,
     sync_master: u8,
     cue_store_path: Option<PathBuf>,
+    library: Option<Library>,
+    library_error: Option<String>,
+    library_import_path: String,
+    library_search: String,
+    library_sort_field: TrackField,
+    library_sort_desc: bool,
+    library_tracks: Vec<Track>,
+    library_selected: Option<i64>,
+    library_crate_name: String,
+    library_playlist_name: String,
+    library_playlist_rules: String,
+    library_status: String,
     status: String,
     frames: u32,
     fps: f32,
@@ -205,6 +221,27 @@ impl SeamlessApp {
         let (orphan_engine, engine) = Engine::new(48_000.0);
         drop(orphan_engine);
         let (analysis_tx, analysis_rx) = mpsc::channel();
+        let mut library_error = None;
+        let library = match default_database_path() {
+            Some(path) => match Library::open(&path) {
+                Ok(mut library) => {
+                    if let Some(store) = default_cue_store_path() {
+                        if let Err(error) = library.import_legacy_hot_cues(&store) {
+                            library_error = Some(format!("import hot cues TSV : {error}"));
+                        }
+                    }
+                    Some(library)
+                }
+                Err(error) => {
+                    library_error = Some(format!("base SQLite : {error}"));
+                    None
+                }
+            },
+            None => {
+                library_error = Some("répertoire de configuration introuvable".to_string());
+                None
+            }
+        };
         let mut app = Self {
             engine,
             orphan_engine: None,
@@ -226,6 +263,18 @@ impl SeamlessApp {
             sync_last: Instant::now(),
             sync_master: 0,
             cue_store_path: default_cue_store_path(),
+            library,
+            library_error,
+            library_import_path: String::new(),
+            library_search: String::new(),
+            library_sort_field: TrackField::Artist,
+            library_sort_desc: false,
+            library_tracks: Vec::new(),
+            library_selected: None,
+            library_crate_name: String::new(),
+            library_playlist_name: String::new(),
+            library_playlist_rules: String::new(),
+            library_status: String::new(),
             status: "Prêt".to_string(),
             frames: 0,
             fps: 0.0,
@@ -233,7 +282,30 @@ impl SeamlessApp {
         };
         app.refresh_devices();
         app.start_audio();
+        app.refresh_library_tracks();
         app
+    }
+
+    fn refresh_library_tracks(&mut self) {
+        let sorts = [TrackSort {
+            field: self.library_sort_field,
+            descending: self.library_sort_desc,
+        }];
+        let result = self
+            .library
+            .as_ref()
+            .map(|library| library.search_tracks(self.library_search.trim(), &sorts));
+        match result {
+            Some(Ok(tracks)) => {
+                self.library_tracks = tracks;
+                self.library_error = None;
+            }
+            Some(Err(error)) => {
+                self.library_tracks.clear();
+                self.library_error = Some(format!("recherche bibliothèque : {error}"));
+            }
+            None => self.library_tracks.clear(),
+        }
     }
 
     fn refresh_devices(&mut self) {
@@ -349,7 +421,22 @@ impl SeamlessApp {
                 self.decks[index].decoder = Some(decoder);
                 self.decks[index].path = Some(path.clone());
                 if !same_path {
-                    if let Some(store) = self.cue_store_path.as_deref() {
+                    if let Some(library) = self.library.as_ref() {
+                        match library.load_hot_cues(&path) {
+                            Ok(cues) => self.decks[index].cues = cues,
+                            Err(error) => {
+                                self.decks[index].error =
+                                    Some(format!("chargement hot cues : {error}"));
+                            }
+                        }
+                        match library.load_beatgrid(&path) {
+                            Ok(grid) => self.decks[index].beatgrid = grid,
+                            Err(error) => {
+                                self.decks[index].error =
+                                    Some(format!("chargement beatgrid : {error}"));
+                            }
+                        }
+                    } else if let Some(store) = self.cue_store_path.as_deref() {
                         self.decks[index].cues = load_hot_cues(store, &path);
                     }
                 }
@@ -427,20 +514,36 @@ impl SeamlessApp {
     fn update_analysis(&mut self) {
         while let Ok(message) = self.analysis_rx.try_recv() {
             let mut track_bpm = None;
+            let mut generated_beatgrid = None;
             if let Some(deck) = self.decks.get_mut(message.deck) {
                 if deck.analysis_generation != message.generation {
                     continue;
                 }
                 match message.result {
                     Ok(result) => {
-                        deck.beatgrid =
-                            BeatGrid::from_analysis(result.first_beat_seconds, result.bpm);
-                        deck.tap_times.clear();
+                        if deck.beatgrid.is_none() {
+                            if let Some(grid) =
+                                BeatGrid::from_analysis(result.first_beat_seconds, result.bpm)
+                            {
+                                deck.beatgrid = Some(grid.clone());
+                                generated_beatgrid = Some(grid);
+                            }
+                            deck.tap_times.clear();
+                        }
                         track_bpm = Some(result.bpm);
                         deck.analysis = Some(result);
                         deck.error = None;
                     }
                     Err(error) => deck.error = Some(error),
+                }
+            }
+            if let Some(grid) = generated_beatgrid {
+                let path = self.decks[message.deck].path.clone();
+                if let (Some(library), Some(path)) = (self.library.as_mut(), path.as_deref()) {
+                    if let Err(error) = library.save_beatgrid(path, &grid) {
+                        self.decks[message.deck].error =
+                            Some(format!("sauvegarde beatgrid : {error}"));
+                    }
                 }
             }
             if let Some(bpm) = track_bpm {
@@ -510,14 +613,22 @@ impl SeamlessApp {
                         format!("Deck {} : seek {:.1} s", deck_name(index), seconds.max(0.0));
                 }
                 DeckAction::SaveCues(index) => {
-                    let result = match (
-                        self.cue_store_path.as_deref(),
-                        self.decks[index].path.as_deref(),
-                    ) {
-                        (Some(store), Some(path)) => {
-                            Some(save_hot_cues(store, path, &self.decks[index].cues))
+                    let path = self.decks[index].path.clone();
+                    let cues = self.decks[index].cues.clone();
+                    let result = if let Some(library) = self.library.as_mut() {
+                        path.as_deref().map(|path| {
+                            library
+                                .save_hot_cues(path, &cues)
+                                .map_err(|error| error.to_string())
+                        })
+                    } else {
+                        match (self.cue_store_path.as_deref(), path.as_deref()) {
+                            (Some(store), Some(path)) => Some(
+                                save_hot_cues(store, path, &cues)
+                                    .map_err(|error| error.to_string()),
+                            ),
+                            _ => None,
                         }
-                        _ => None,
                     };
                     match result {
                         Some(Ok(())) => {
@@ -533,14 +644,229 @@ impl SeamlessApp {
                         None => {}
                     }
                 }
+                DeckAction::SaveBeatgrid(index) => {
+                    let path = self.decks[index].path.clone();
+                    let grid = self.decks[index].beatgrid.clone();
+                    let result = match (self.library.as_mut(), path.as_deref(), grid.as_ref()) {
+                        (Some(library), Some(path), Some(grid)) => {
+                            Some(library.save_beatgrid(path, grid))
+                        }
+                        _ => None,
+                    };
+                    match result {
+                        Some(Ok(())) => {
+                            self.decks[index].error = None;
+                            self.status =
+                                format!("Deck {} : beatgrid enregistrée", deck_name(index));
+                        }
+                        Some(Err(error)) => {
+                            let message = format!("sauvegarde beatgrid : {error}");
+                            self.decks[index].error = Some(message.clone());
+                            self.status = format!("Deck {} : {message}", deck_name(index));
+                        }
+                        None => {}
+                    }
+                }
             }
         }
+    }
+
+    fn library_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<DeckAction>) {
+        ui.horizontal(|ui| {
+            ui.label("Dossier");
+            ui.text_edit_singleline(&mut self.library_import_path);
+            if ui.button("Importer").clicked() {
+                let path = PathBuf::from(self.library_import_path.trim());
+                if path.as_os_str().is_empty() {
+                    self.library_status = "Indiquez un dossier à importer".to_string();
+                } else {
+                    let result = self
+                        .library
+                        .as_mut()
+                        .map(|library| library.import_directory(&path));
+                    match result {
+                        Some(Ok(report)) => {
+                            self.library_status = format!(
+                                "Import : {} scannés, {} ajoutés, {} doublons, {} erreurs",
+                                report.scanned,
+                                report.imported,
+                                report.duplicates,
+                                report.failed + report.errors.len()
+                            );
+                            self.refresh_library_tracks();
+                        }
+                        Some(Err(error)) => {
+                            self.library_status = format!("Import impossible : {error}");
+                        }
+                        None => {
+                            self.library_status = "Base SQLite indisponible".to_string();
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut refresh = false;
+        ui.horizontal(|ui| {
+            ui.label("Recherche");
+            if ui.text_edit_singleline(&mut self.library_search).changed() {
+                refresh = true;
+            }
+            let previous_field = self.library_sort_field;
+            egui::ComboBox::from_id_salt("library-sort")
+                .selected_text(track_field_label(self.library_sort_field))
+                .show_ui(ui, |ui| {
+                    for field in [
+                        TrackField::Title,
+                        TrackField::Artist,
+                        TrackField::Album,
+                        TrackField::Bpm,
+                        TrackField::Key,
+                        TrackField::Energy,
+                        TrackField::Duration,
+                        TrackField::Added,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.library_sort_field,
+                            field,
+                            track_field_label(field),
+                        );
+                    }
+                });
+            if previous_field != self.library_sort_field {
+                refresh = true;
+            }
+            if ui
+                .checkbox(&mut self.library_sort_desc, "Décroissant")
+                .changed()
+            {
+                refresh = true;
+            }
+        });
+        if refresh {
+            self.refresh_library_tracks();
+        }
+
+        ui.label(format!("{} piste(s)", self.library_tracks.len()));
+        egui::ScrollArea::vertical()
+            .max_height(160.0)
+            .show(ui, |ui| {
+                let tracks = self.library_tracks.clone();
+                for track in tracks {
+                    ui.horizontal(|ui| {
+                        let label = if track.title.is_empty() {
+                            track.path.clone()
+                        } else {
+                            format!(
+                                "{} — {} · {} BPM · {}",
+                                track.title,
+                                track.artist,
+                                track
+                                    .bpm
+                                    .map_or("--".to_string(), |bpm| format!("{bpm:.1}")),
+                                track.musical_key.as_deref().unwrap_or("--")
+                            )
+                        };
+                        if ui
+                            .selectable_label(self.library_selected == Some(track.id), label)
+                            .clicked()
+                        {
+                            self.library_selected = Some(track.id);
+                        }
+                        if ui.small_button("A").clicked() {
+                            actions.push(DeckAction::Load(0, PathBuf::from(&track.path)));
+                        }
+                        if ui.small_button("B").clicked() {
+                            actions.push(DeckAction::Load(1, PathBuf::from(&track.path)));
+                        }
+                    });
+                }
+            });
+
+        ui.horizontal(|ui| {
+            ui.label("Crate");
+            ui.text_edit_singleline(&mut self.library_crate_name);
+            if ui.button("Créer").clicked() {
+                let name = self.library_crate_name.clone();
+                let result = self
+                    .library
+                    .as_mut()
+                    .map(|library| library.create_crate(&name));
+                self.library_status = match result {
+                    Some(Ok(id)) => format!("Crate #{id} créé"),
+                    Some(Err(error)) => format!("Crate : {error}"),
+                    None => "Base SQLite indisponible".to_string(),
+                };
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Playlist");
+            ui.text_edit_singleline(&mut self.library_playlist_name);
+            ui.label("Règles");
+            ui.text_edit_singleline(&mut self.library_playlist_rules);
+            if ui.button("Créer smart").clicked() {
+                let name = self.library_playlist_name.clone();
+                let rules = self.library_playlist_rules.clone();
+                let result = self.library.as_mut().map(|library| {
+                    library.create_playlist(&name, PlaylistKind::Smart, Some(&rules))
+                });
+                self.library_status = match result {
+                    Some(Ok(id)) => format!("Smart playlist #{id} créée"),
+                    Some(Err(error)) => format!("Playlist : {error}"),
+                    None => "Base SQLite indisponible".to_string(),
+                };
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Suggérer").clicked() {
+                let reference = self
+                    .library_selected
+                    .and_then(|id| self.library_tracks.iter().find(|track| track.id == id))
+                    .cloned();
+                let result = match (self.library.as_ref(), reference) {
+                    (Some(library), Some(track)) => Some(library.suggest_tracks(&track, 5)),
+                    _ => None,
+                };
+                self.library_status = match result {
+                    Some(Ok(suggestions)) => {
+                        let names: Vec<String> = suggestions
+                            .iter()
+                            .map(|suggestion| suggestion.track.title.clone())
+                            .collect();
+                        format!("Suggestions : {}", names.join(", "))
+                    }
+                    Some(Err(error)) => format!("Suggestions : {error}"),
+                    None => "Sélectionnez une piste de la bibliothèque".to_string(),
+                };
+            }
+            if ui.button("Automix 5").clicked() {
+                let tracks: Vec<Track> = self.library_tracks.iter().take(5).cloned().collect();
+                self.library_status = match plan_automix(&tracks, TransitionMode::Fade, 4.0) {
+                    Ok(plan) => format!(
+                        "Automix : {} morceaux, {} transitions",
+                        plan.tracks.len(),
+                        plan.transitions.len()
+                    ),
+                    Err(error) => format!("Automix : {error}"),
+                };
+            }
+        });
+
+        if let Some(error) = &self.library_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        ui.label(&self.library_status);
+        ui.label(
+            egui::RichText::new(YOUTUBE_MUSIC_TERMS_WARNING)
+                .small()
+                .weak(),
+        );
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, start_requested: &mut bool) {
         ui.horizontal(|ui| {
             ui.heading(egui::RichText::new("SEAMLESS").strong());
-            ui.label("Phase 2");
+            ui.label("Phase 3");
             ui.separator();
 
             let mut backends = vec![BackendKind::Default];
@@ -664,6 +990,7 @@ impl SeamlessApp {
                         .changed()
                     {
                         grid.set_first_beat(first);
+                        actions.push(DeckAction::SaveBeatgrid(index));
                     }
                     let mut bpm = grid.bpm();
                     if ui
@@ -676,6 +1003,7 @@ impl SeamlessApp {
                         .changed()
                     {
                         grid.set_bpm(bpm);
+                        actions.push(DeckAction::SaveBeatgrid(index));
                     }
                     ui.label(format!("{} ancre(s)", grid.anchors().len()));
                 });
@@ -683,10 +1011,13 @@ impl SeamlessApp {
                     if ui.button("Ancre ici").clicked() {
                         let bpm = grid.bpm();
                         grid.add_anchor(current_seconds, bpm);
+                        actions.push(DeckAction::SaveBeatgrid(index));
                     }
                     if ui.button("Retirer ancre").clicked() {
                         let last = grid.anchors().len().saturating_sub(1);
-                        grid.remove_anchor(last);
+                        if grid.remove_anchor(last) {
+                            actions.push(DeckAction::SaveBeatgrid(index));
+                        }
                     }
                     if ui.button("Tap").clicked() {
                         let now = Instant::now();
@@ -707,6 +1038,7 @@ impl SeamlessApp {
                                 .collect();
                             if let Some(bpm) = bpm_from_taps(&taps) {
                                 grid.set_bpm(bpm);
+                                actions.push(DeckAction::SaveBeatgrid(index));
                             }
                         }
                     }
@@ -1253,11 +1585,16 @@ impl eframe::App for SeamlessApp {
             ui.separator();
             self.mixer_bar(ui);
             ui.separator();
+            egui::CollapsingHeader::new("Bibliothèque")
+                .default_open(false)
+                .show(ui, |ui| self.library_panel(ui, &mut actions));
+            ui.separator();
             ui.label(&self.status);
             ui.label(
                 egui::RichText::new(
-                    "Phase 2 : beatgrid, brake/start, sync partielle, hot cues persistés (fichier config), beat jump, \
-                     loops, Loop Roll, Slip, scratch et slicer. Beatgrid en base et pistes à venir. \
+                    "Phase 3 : hot cues et beatgrid persistés en SQLite, bibliothèque avec import, recherche, \
+                     tri, crates, playlists smart, suggestions Camelot/BPM et automix. YouTube Music : \
+                     avertissement CGU affiché, OAuth/yt-dlp non exécutés sans identifiants et réseau. \
                      Déposez un fichier audio ou saisissez un chemin.",
                 )
                 .small()
@@ -1300,6 +1637,19 @@ fn deck_name(index: usize) -> &'static str {
         "A"
     } else {
         "B"
+    }
+}
+
+fn track_field_label(field: TrackField) -> &'static str {
+    match field {
+        TrackField::Title => "Titre",
+        TrackField::Artist => "Artiste",
+        TrackField::Album => "Album",
+        TrackField::Bpm => "BPM",
+        TrackField::Key => "Tonalité",
+        TrackField::Energy => "Énergie",
+        TrackField::Duration => "Durée",
+        TrackField::Added => "Ajout",
     }
 }
 

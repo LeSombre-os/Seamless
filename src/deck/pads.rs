@@ -3,11 +3,13 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Nombre de pads de hot cue par platine.
 pub const HOT_CUE_SLOTS: usize = 8;
 /// En-tête du fichier de persistance des hot cues.
 const CUE_STORE_HEADER: &str = "seamless-hot-cues-v1";
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Hot cue stocké sur un pad.
 #[derive(Debug, Clone, PartialEq)]
@@ -208,7 +210,8 @@ pub fn save_hot_cues(store_path: &Path, track_path: &Path, bank: &HotCueBank) ->
             fs::create_dir_all(parent)?;
         }
     }
-    let temporary = store_path.with_extension(format!("{}.tmp", std::process::id()));
+    let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = store_path.with_extension(format!("{}-{sequence}.tmp", std::process::id()));
     fs::write(&temporary, content.as_bytes())?;
     fs::rename(&temporary, store_path).inspect_err(|_| {
         let _ = fs::remove_file(&temporary);

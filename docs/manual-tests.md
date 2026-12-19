@@ -463,17 +463,64 @@ La Phase 1 est validée lorsque :
 
 ## Phase 3 — scénarios manuels (non validés)
 
-**Statut : en cours.** Le socle SQLite versionné (migration v1 et persistance hot cues par API) est couvert par tests unitaires ; l'UI des hot cues utilise encore le fichier TSV et l'import de la bibliothèque n'est pas encore branché. Les scénarios ci-dessous seront complétés avec chaque incrément.
+**Statut : validations automatisées/mockées vertes ; scénarios réels ci-dessous non exécutés** (matériel/corpus/réseau/identifiants requis). L'UI minimale de bibliothèque et la persistance SQLite des hot cues/beatgrid sont branchées ; aucun résultat réel n'est coché.
 
-### MT-P3-01 — Socle SQLite versionné et migrations
+### MT-P3-01 — Socle SQLite versionné, migrations et hot cues/beatgrid
 
 **Prérequis** : build avec la feature `library` (activée par `ui`/`app`), racine de configuration accessible en écriture.
 
-1. Ouvrir une base neuve via `Library::open` (répertoire de configuration OS, `seamless/seamless.db`) et vérifier `PRAGMA user_version` = 1 et la présence des tables `tracks`, `tags`, `crates`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`.
+1. Ouvrir une base neuve via `Library::open` (répertoire de configuration OS, `seamless/seamless.db`) et vérifier `PRAGMA user_version` = 2 et la présence des tables `tracks`, `tags`, `crates`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`, `covers`, `cache_entries`, `oauth_tokens`.
 2. Rouvrir la base et vérifier que la migration est idempotente ; forcer une version supérieure et vérifier le refus `SchemaTooRecent`.
 3. Enregistrer des hot cues avec un nom contenant des accents puis les recharger depuis une nouvelle connexion ; effacer/renommer un cue et vérifier la persistance.
+4. Lancer l'application avec un ancien `seamless/hot_cues.tsv` contenant des cues : vérifier l'import unique vers SQLite, le marqueur `legacy_hot_cues_imported`, puis modifier un cue et redémarrer pour confirmer que le TSV ne réécrase plus la base. Modifier la beatgrid d'un deck, cliquer l'enregistrement et recharger la même piste après redémarrage.
+5. Couper/renommer le fichier SQLite et vérifier le repli TSV des hot cues et l'affichage de l'erreur de bibliothèque.
 
-**Résultat attendu** : version de schéma à 1, tables créées, aucune erreur à la réouverture, hot cues restitués à l'identique et isolés par piste. **Statut : non exécuté manuellement ; tests unitaires `migration_creates_tables_and_is_idempotent`, `recent_schema_is_rejected`, `hot_cues_roundtrip_and_isolate_tracks` et `sqlite_library_persists_hot_cues_between_connections` (`tests/library.rs`) verts en mémoire et sur fichier temporaire.**
+**Résultat attendu** : version de schéma à 2, tables créées, aucune erreur à la réouverture, hot cues/beatgrid restitués à l'identique et isolés par piste, migration TSV unique. **Statut : non exécuté manuellement ; tests unitaires `migration_creates_tables_and_is_idempotent`, `recent_schema_is_rejected`, `hot_cues_roundtrip_and_isolate_tracks`, `imports_legacy_hot_cues_once`, `beatgrid_roundtrip`, et tests d'intégration `sqlite_library_persists_hot_cues_between_connections`, `library_import_search_playlists_and_beatgrid_on_disk` (`tests/library.rs`) verts en mémoire et sur fichier temporaire.**
+
+### MT-P3-02 — Import réel, ID3, doublons et pochettes
+
+**Prérequis** : dossier de musique réel (WAV/MP3/FLAC/OGG/M4A, fichiers avec/sans tags ID3v2.3/v2.4 et pochettes), accès réseau pour MusicBrainz/Cover Art Archive si pochettes en ligne testées.
+
+1. Importer un dossier via le champ « Dossier » puis « Importer » de l'UI ; vérifier le rapport scannés/ajoutés/doublons/erreurs et la liste des pistes.
+2. Importer à nouveau le même dossier : vérifier que tous les fichiers sont comptés comme doublons (empreinte SHA-256 ou artiste/titre) et qu'aucune piste n'est dupliquée.
+3. Vérifier titre/artiste/album/durée des MP3 ID3v2.3 et v2.4, ainsi que la pochette stockée en base (`covers`) ; couper le réseau et vérifier que l'import reste fonctionnel avec un avertissement de pochette non bloquant.
+4. Importer un corpus d'environ 10 000 fichiers et mesurer la durée totale (< 2 min attendu) et la taille de `seamless.db` (< 500 Mo attendu).
+
+**Résultat attendu** : import correct, doublons ignorés, métadonnées/pochettes restituées, pannes réseau non bloquantes ; critères 10 000 fichiers < 2 min et DB < 500 Mo mesurés. **Statut : non exécuté sur corpus réel ; tests unitaires d'import/ID3/doublons/pochettes simulées et test d'intégration sur fichiers factices verts.**
+
+### MT-P3-03 — Recherche, tri, crates et smart playlists
+
+**Prérequis** : bibliothèque contenant plusieurs pistes avec BPM, tonalité et énergie variés.
+
+1. Rechercher par fragments de titre/artiste/album, y compris avec accents et requête multi-mots ; vérifier la recherche floue (sous-chaîne/sous-séquence).
+2. Trier par titre, artiste, BPM, tonalité, énergie, durée et date d'ajout, en ordre croissant puis décroissant ; vérifier la stabilité du tri multi-colonnes.
+3. Créer une crate, y ajouter/retirer des pistes, redémarrer et vérifier la persistance.
+4. Créer une smart playlist (ex. `bpm BETWEEN 120 AND 126 AND key == "8A"` ou `energy >= 7`) ; vérifier les pistes retournées et qu'une règle invalide est refusée proprement.
+
+**Résultat attendu** : recherche/tri conformes, crates et smart playlists persistées, règles correctement évaluées. **Statut : non exécuté manuellement ; tests unitaires de recherche floue/tri/règles/crates/playlists et test d'intégration sur fichier temporaire verts. UI minimale : création de crate/smart et liste ; édition complète des membres/playlists à faire.**
+
+### MT-P3-04 — Aide à la sélection, historique et automix
+
+**Prérequis** : au moins 5 morceaux analysés avec BPM et tonalités Camelot compatibles/variées, sortie audio fonctionnelle.
+
+1. Depuis une piste de référence, vérifier les suggestions : BPM ±3 %, tonalités Camelot compatibles prioritaires, score décroissant.
+2. Vérifier l'historique après lecture de plusieurs pistes (ordre anté-chronologique, limite demandée).
+3. Générer un plan automix de 5 morceaux en modes fade, cut et tempo match ; vérifier les transitions calculées.
+4. Écouter l'enchaînement réel de 5 morceaux (une fois la lecture automix branchée) et vérifier l'absence de silence/clic et la synchronisation des transitions.
+
+**Résultat attendu** : suggestions et plan conformes, historique persisté, écoute automix sans silence/clic. **Statut : non exécuté ; tests unitaires d'aide à la sélection/historique/plan automix verts. La lecture automix réelle n'est pas branchée dans l'UI (bouton « Automix 5 » affiche seulement le nombre de transitions).**
+
+### MT-P3-05 — YouTube Music : OAuth, cache, recherche et yt-dlp
+
+**Prérequis** : identifiants OAuth Google de test, navigateur, réseau, binaire `yt-dlp` installé dans le `PATH`, compte YouTube Music de test.
+
+1. Lancer le flux OAuth PKCE (URL d'autorisation, consentement, code, échange, refresh) et vérifier le stockage chiffré du token en base ; rouvrir la base et relire le token avec la même clé.
+2. Vérifier qu'une mauvaise clé ou un chiffré altéré renvoie `LibraryError::Crypto` sans paniquer.
+3. Effectuer une recherche et lister des playlists via l'API YouTube Data réelle ; vérifier le cache AES-256-GCM.
+4. Résoudre un flux audio via `yt-dlp` en sous-processus sans shell et vérifier l'absence de contournement DRM ; couper le réseau et vérifier les erreurs propres.
+5. Vérifier que l'avertissement CGU YouTube Music est affiché dans le panneau Bibliothèque.
+
+**Résultat attendu** : OAuth/cache/recherche/lecture réels fonctionnels et avertissement visible. **Statut : non exécuté (identifiants/réseau/yt-dlp requis) ; tests unitaires OAuth PKCE/URL/échange/refresh, chiffrement tokens/cache, API YouTube et runner yt-dlp mockés verts ; avertissement CGU compilé dans l'UI.**
 
 ## À compléter aux phases suivantes
 
@@ -483,7 +530,7 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | --- | --- |
 | Phase 1 — Cœur audio, UI, analyse | Scénarios MT-P1-01 à MT-P1-08 ci-dessus |
 | Phase 2 - Précision et performance | MT-P2-01 à MT-P2-08 ci-dessus |
-| Phase 3 — Bibliothèque et streaming | MT-P3-01 ci-dessus (socle SQLite), puis import massif, doublons, ID3, crates et smart playlists, automix, YouTube Music (OAuth, cache, avertissement CGU) |
+| Phase 3 — Bibliothèque et streaming | Scénarios MT-P3-01 à MT-P3-05 ci-dessus |
 | Phase 4 — Effets, sampler, stems | Effets par deck et master, sampler 16 pads, séparation Demucs, EQ par stem, mode 4 platines |
 | Phase 5 — Matériel | MIDI/HID, MIDI Learn, LED feedback, scripts Lua sandboxés, DVS Serato/Traktor/VirtualDJ |
 | Phase 6 — Enregistrement, vidéo, broadcast | WAV/MP3/FLAC et cue, Icecast/Shoutcast, lecture vidéo et karaoké, synchronisation audio/vidéo ±1 frame |

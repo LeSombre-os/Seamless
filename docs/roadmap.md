@@ -61,14 +61,14 @@ Les scénarios matériels restant à exécuter sont consignés dans [`manual-tes
 
 ## Phase 3 — Bibliothèque, YouTube Music, Automix
 
-**Statut : en cours — socle SQLite versionné et migrations (hot cues/beatgrid UI encore sur TSV/non persistés en base)**
+**Statut : API et UI minimale terminées, validations automatisées/mockées vertes ; validations réelles (corpus 10k, DB < 500 Mo, écoute automix, OAuth/yt-dlp réels) restant à faire.**
 
-- [x] SQLite versionné (`PRAGMA user_version`) et migration v1 (tables `tracks`, `tags`, `crates`, `crate_tracks`, `playlists`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`), feature Cargo `library`, chemins de configuration OS, `rusqlite` 0.44.0 `bundled` (MIT, voir `docs/ADR-010-sqlite.md`) — validé par tests unitaires et d'intégration (mémoire et fichier) ; branchement UI/migration TSV à faire.
-- [ ] Import massif parallèle, doublons, ID3v2.3/2.4, pochettes MusicBrainz/Cover Art Archive
-- [ ] Crates, playlists, smart playlists, drag & drop, tri multi-colonnes, recherche floue
-- [ ] Aide à la sélection BPM ±3 %, Camelot compatible, historique, automix fade/cut/tempo match
-- [ ] YouTube Music : OAuth 2.0, tokens chiffrés libsodium, recherche/playlists, `yt-dlp` sandboxé, cache AES-GCM, avertissement CGU
-- Critères : import 10k < 2 min, DB < 500 Mo, smart playlists correctes, automix 5 morceaux sans silence/clic, OAuth + recherche + lecture OK.
+- [x] SQLite versionné (`PRAGMA user_version` = 2) : migration v1 (`tracks`, `tags`, `crates`, `crate_tracks`, `playlists`, `playlist_tracks`, `hot_cues`, `beatgrids`, `beatgrid_anchors`, `history`, `settings`) et v2 (`covers`, `cache_entries`, `oauth_tokens`), feature Cargo `library`, chemins de configuration OS, `rusqlite` 0.44.0 `bundled` (MIT, voir `docs/ADR-010-sqlite.md`) — validé par tests unitaires et d'intégration (mémoire et fichier) ; UI hot cues/beatgrid branchée sur SQLite et migration unique du TSV `seamless-hot-cues-v1` (fallback TSV si base absente), testée unitairement.
+- [x] Import parallèle (scan récursif, SHA-256, ID3v2.3/2.4, pochettes MusicBrainz/Cover Art Archive fail-safe, doublons empreinte/artiste+titre), API testée avec transports et fournisseurs simulés ; import réel d'un corpus 10k et mesure < 2 min / DB < 500 Mo non exécutés.
+- [x] Crates, playlists manuelles/smart (règles BPM/tonalité/énergie/artiste/titre/album/durée), tri multi-colonnes et recherche floue ; UI minimale (import par dossier, recherche/tri, liste A/B, création crate/smart) ; glisser-déposer vers la bibliothèque et gestion complète des crates/playlists dans l'UI non branchés.
+- [x] Aide à la sélection BPM ±3 %/Camelot compatible, historique et plan automix fade/cut/tempo match — API testée ; lecture automix réelle (enchaînement audio sans silence/clic) non branchée.
+- [x] YouTube Music : OAuth PKCE, tokens XSalsa20Poly1305, cache AES-256-GCM, recherche/playlists et `yt-dlp` derrière transports/runner mockés, avertissement CGU affiché dans l'UI ; aucun échange OAuth/API/yt-dlp réel validé.
+- Critères restants : [ ] import réel 10k < 2 min et DB < 500 Mo, [x] smart playlists correctes en tests unitaires/intégration, [ ] automix 5 morceaux écouté sans silence/clic (plan seulement testé), [ ] OAuth + recherche + lecture YouTube Music réels ; UI 60 FPS à vérifier.
 
 ## Phase 4 — Effets, Sampler, Stems IA, 4 platines
 
