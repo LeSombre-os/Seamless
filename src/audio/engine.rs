@@ -310,6 +310,16 @@ impl EngineShared {
             .map_or(0, |value| value.load(Ordering::Relaxed))
     }
 
+    /// Active ou suspend l'alimentation d'une prise master.
+    ///
+    /// Accessible sans poignée moteur pour que le `Drop` d'une session puisse
+    /// couper la prise même si l'UI ne finalise pas explicitement.
+    pub fn set_master_tap_active(&self, index: usize, active: bool) {
+        if let Some(slot) = self.master_tap_active.get(index) {
+            slot.store(active, Ordering::Relaxed);
+        }
+    }
+
     /// Erreurs de périphérique.
     pub fn device_errors(&self) -> u64 {
         self.device_errors.load(Ordering::Relaxed)
@@ -482,9 +492,7 @@ impl EngineHandle {
 
     /// Active ou suspend l'alimentation d'une prise master.
     pub fn set_master_tap_active(&self, index: usize, active: bool) {
-        if let Some(slot) = self.shared.master_tap_active.get(index) {
-            slot.store(active, Ordering::Relaxed);
-        }
+        self.shared.set_master_tap_active(index, active);
     }
 
     /// Indique si une prise master est active.

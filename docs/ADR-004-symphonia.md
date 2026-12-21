@@ -22,6 +22,7 @@ Le fichier est ouvert et le décodeur créé dans le thread appelant, puis dépl
 ## Conséquences
 
 - Aucune dépendance système pour le décodage ; les formats sont couverts par une bibliothèque Rust.
+- `symphonia` et ses crates satellites sont sous MPL-2.0 (copyleft faible au niveau fichier, compatible avec le projet MIT tant que leurs fichiers ne sont pas modifiés) ; audit complet dans `docs/licences.md`.
 - Le rééchantillonnage linéaire est volontairement simple en Phase 1 ; un rééchantillonneur de qualité sera nécessaire pour le pitch/time-stretch en Phase 2.
 - L'analyse utilise `analyze_file`, un accumulateur streaming par blocs : elle ne conserve ni la piste entière ni les échantillons, seulement l'enveloppe d'attaques, le chromagramme, les pics de forme d'onde et les compteurs. `decode_file` reste disponible pour les tests et les fichiers courts, pas pour l'analyse UI.
 - Les formats autres que WAV ne sont pas couverts par un fixture automatisé en Phase 1 : MP3, FLAC, AIFF, OGG et AAC sont activés par `symphonia` mais relèvent des tests manuels (`MT-P1-02`).

@@ -72,15 +72,17 @@
   mineurs P2-m3, P2-m4 et P2-m5 restants).
   Le plan historique `docs/superpowers/plans/2026-12-15-phase-2-time-stretch-sync.md`
   reste non coché.
-- [ ] **Tests manquants** : sync deux decks simulés avec latence, validation
-  multi-redémarrage des hot cues, persistance réelle de la beatgrid (Phase 3 SQLite).
-  Les tests d'acceptation automatisés ajoutés (Key Lock ±20 % < 5 cents, PI 60 s < 1 ms,
-  scratch spectral synthétique, pré-roll seek, persistance TSV, `no_alloc` avec worker
-  stretché) sont couverts ; les tests
-  de persistance hot cues sont ignorés sous Miri (`cfg_attr(miri, ignore)`), ignoré
-  confirmé par le job Miri vert du run `50378702294` sur `eedee2e`.
-- [ ] **Build Signalsmith** : `libclang` et compilateur C++ requis (documenté dans
-  `README.md`/`ADR-009`) ; fourni par la CI verte (run `50378702294` sur `eedee2e`).
+- [x] **Sync deux decks simulés avec latence** : `tests/sync_latency.rs` rejoue
+  la boucle PI de l'UI sur 60 s simulées avec deux beatgrids (128 vs 124,2 BPM)
+  et des latences de stretch/ring différentes ; écart audible compensé
+  < 1 ms (contre-épreuve non compensée > 20 ms).
+- [x] **Persistance multi-redémarrages** : tests automatisés de 3 cycles
+  sauvegarde/relecture TSV (`tests/hot_cues.rs`), de réouverture SQLite (hot
+  cues, beatgrid, crates/playlists, historique) et de l'import unique TSV
+  (`tests/library.rs`).
+- [x] **Build Signalsmith** : `libclang` et compilateur C++ requis (documenté
+  dans `README.md`/`ADR-009`) ; build local avec feature `audio`, tests et CI
+  verte (run `50915001021`).
 
 ## 3. Rappel Phase 1 (reporté)
 
@@ -128,15 +130,17 @@ MT-P1-05, MT-P1-06, MT-P1-07, MT-P1-08.
 - [ ] **Protection de la clé maîtresse** : les tokens/cache sont chiffrés avec
   une clé 32 octets fournie par l'appelant ; le stockage trousseau OS n'est pas
   branché.
-- [ ] **UI 60 FPS avec panneau Bibliothèque**, glisser-déposer vers la
-  bibliothèque, gestion complète des crates/playlists (membres, suppression,
-  édition) : UI volontairement minimale pour cette phase.
-- [ ] **Validation réelle multi-redémarrages** des hot cues/beatgrid SQLite et de
-  la migration unique du TSV `seamless/hot_cues.tsv` (tests unitaires/intégration
-  verts en mémoire et fichier temporaire).
-- [ ] **Audit/licences final** : `cargo metadata` ne trouve aucune GPL imposée
-  (`r-efi 7.2.0` : MIT OR Apache-2.0 OR LGPL-2.1-or-later ; `self_cell 1.3.0` :
-  Apache-2.0 OR GPL-2.0-only) ; choisir explicitement MIT/Apache-2.0 et
-  Apache-2.0 et documenter l'audit (cargo-deny/cargo-about) avant distribution.
-  Vérifié localement le 2026-12-19 : aucun secret ni chemin absolu hors fixture
-  de test factice.
+- [ ] **UI 60 FPS avec panneau Bibliothèque** : mesure de fluidité réelle à
+  faire (aucune mesure fiable ici).
+- [x] **Gestion complète des crates/playlists et glisser-déposer vers la
+  bibliothèque** : renommage/suppression, membres, règles smart playlist
+  éditées et validées, import des fichiers/dossiers déposés depuis la fenêtre
+  (`src/ui/app.rs`, `src/library/mod.rs`, `tests/library.rs`).
+- [ ] **Validation réelle multi-redémarrages du binaire** : les tests
+  automatisés de réouverture TSV/SQLite et d'import unique sont verts, mais un
+  redémarrage manuel complet de l'UI sur plusieurs sessions reste à exécuter.
+- [x] **Audit/licences final** documenté dans `docs/licences.md` : projet MIT,
+  choix MIT/Apache-2.0 pour `r-efi 7.2.0`, Apache-2.0 pour `self_cell 1.3.0`,
+  aucune GPL/LGPL imposée, MPL-2.0 pour `symphonia`, notices OFL pour les
+  polices ; aucun secret ni chemin absolu hors fixtures/legacy. Audit manuel
+  via `cargo metadata` (`cargo-deny`/`cargo-about` non installés).

@@ -309,12 +309,9 @@ fn connect(config: &BroadcastConfig) -> Result<TcpStream, BroadcastError> {
 
 fn broadcast_loop(
     mut consumer: rtrb::Consumer<f32>,
-    stream: TcpStream,
-    sample_rate: u32,
-    bitrate_kbps: u32,
+    mut encoder: Mp3Writer<TcpStream>,
     stop: Arc<AtomicBool>,
 ) -> Result<u64, BroadcastError> {
-    let mut encoder = Mp3Writer::new(stream, sample_rate, bitrate_kbps)?;
     let mut left: Option<f32> = None;
     let mut frames = 0_u64;
     let mut batch = Vec::with_capacity(SOURCE_BATCH_SAMPLES);
@@ -372,7 +369,10 @@ impl BroadcastSession {
         config: BroadcastConfig,
         tap_index: usize,
     ) -> Result<Self, BroadcastError> {
+        // Connexion, en-têtes et réponse HTTP sont validés ici : une source
+        // refusée (401) ou un serveur injoignable remonte depuis `start`.
         let stream = connect(&config)?;
+        let encoder = Mp3Writer::new(stream, config.sample_rate, config.bitrate_kbps)?;
         let ring_samples = (config.sample_rate.max(1) as usize)
             .saturating_mul(2)
             .saturating_mul(BROADCAST_RING_SECONDS)
@@ -384,11 +384,9 @@ impl BroadcastSession {
         engine.set_master_tap_active(tap_index, true);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
-        let sample_rate = config.sample_rate;
-        let bitrate = config.bitrate_kbps;
         let spawned = thread::Builder::new()
             .name("seamless-broadcast".to_string())
-            .spawn(move || broadcast_loop(consumer, stream, sample_rate, bitrate, worker_stop));
+            .spawn(move || broadcast_loop(consumer, encoder, worker_stop));
         let join = match spawned {
             Ok(join) => join,
             Err(error) => {
@@ -432,6 +430,8 @@ impl BroadcastSession {
 
 impl Drop for BroadcastSession {
     fn drop(&mut self) {
+        // Session abandonnée sans `finish` : la prise doit cesser d'être alimentée.
+        self.shared.set_master_tap_active(self.tap_index, false);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(join) = self.join.take() {
             let _ = join.join();

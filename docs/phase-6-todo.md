@@ -23,9 +23,16 @@
 - [x] `tests/no_alloc.rs` : `engine_render_with_master_tap_does_not_allocate`.
 - [ ] Validation réelle : écoute DAW des fichiers WAV 24-bit / FLAC / MP3 320 et
   absence de drop sur une session longue (MT-P6-01).
-- [ ] Limite connue : `flacenc` accumule les échantillons en mémoire jusqu'à
-  l'arrêt (`shortcut:` commenté) ; encodage FLAC par blocs à prévoir pour les
-  sessions très longues.
+- [ ] Validation réelle de compatibilité `.cue` dans un lecteur/DAW tiers (import
+  du fichier `.cue`, index et titres cohérents).
+- [x] Remontée immédiate des erreurs d'ouverture : le `Sink` est créé
+  synchroniquement dans `RecordingSession::start` avant le thread d'encodage
+  (`recording_start_fails_immediately_on_invalid_path`).
+- [x] Encodage FLAC par blocs (`FlacWriter`, blocs de 4 096 trames, en-tête
+  `STREAMINFO` réécrit à l'arrêt) : mémoire bornée, plus d'accumulation RAM ;
+  test de décodage exact avec bloc final court (4 101 trames).
+- [x] `Drop` des sessions non finalisées désactive la prise master
+  (`dropping_unfinished_sessions_disables_master_taps`).
 
 ## 2. 6.2 Diffusion Icecast/Shoutcast et capture OBS — client local fait
 
@@ -38,6 +45,9 @@
 - [ ] Validation réelle : serveur Icecast/Shoutcast effectif, flux audible dans
   VLC/navigateur/OBS, auth et métadonnées, connexion instable, drainage à l'arrêt.
 - [ ] TLS non géré (HTTP en clair) ; proxy inverse ou ADR ultérieur si nécessaire.
+- [x] Remontée immédiate des erreurs de connexion initiale : la connexion TCP,
+  les en-têtes HTTP et l'initialisation de l'encodeur MP3 sont réalisés dans
+  `BroadcastSession::start` avant le thread (`broadcast_start_fails_immediately_when_server_is_unreachable`).
 - [ ] Capture OBS avec source navigateur/média réelle à exécuter et vérifier.
 
 ## 3. 6.3 Vidéo et conteneurs — pipeline CPU de référence, décodage réel `[ ]`
@@ -87,7 +97,7 @@
 - [ ] Synchronisation vidéo/audio mesurée à ±1 frame.
 - [ ] Karaoké MP3+G réel lisible à l'écran.
 - [ ] Plein écran dédié multi-écran.
-- [ ] CI verte sur le commit poussé (à vérifier après push).
+- [x] CI verte sur le commit poussé (run `50915001021`, 8/8 jobs verts).
 
 Détail : `docs/ADR-018-enregistrement-broadcast.md`,
 `docs/ADR-019-video-karaoke.md`, scénarios MT-P6-01 à MT-P6-05 dans

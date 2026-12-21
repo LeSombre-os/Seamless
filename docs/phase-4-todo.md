@@ -98,8 +98,9 @@
   maîtresse par trousseau OS.
 - [ ] Écoute automix de 5 morceaux sans silence/clic, UI 60 FPS et
   glisser-déposer vers la bibliothèque.
-- [ ] Audit/licences final : `r-efi 7.2.0` (MIT OR Apache-2.0 OR
-  LGPL-2.1-or-later) et `self_cell 1.3.0` (Apache-2.0 OR GPL-2.0-only) — aucune
-  GPL imposée, mais choix explicite MIT/Apache-2.0 et Apache-2.0 à documenter.
+- [x] Audit/licences final : `docs/licences.md` (projet MIT ; `r-efi 7.2.0` :
+  choix MIT/Apache-2.0 ; `self_cell 1.3.0` : choix Apache-2.0 ; aucune GPL
+  imposée ; `symphonia` MPL-2.0 et polices OFL documentées ; audit manuel
+  `cargo metadata`, `cargo-deny`/`cargo-about` non installés).
 - [ ] Validations matérielles Phase 1/2 (latence, xruns 10 min, ASIO/JACK,
   multi-redémarrages).

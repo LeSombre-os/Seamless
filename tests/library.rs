@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use seamless::analysis::BeatGrid;
-use seamless::deck::HotCueBank;
+use seamless::deck::{save_hot_cues, HotCueBank};
 use seamless::library::automix::{plan_automix, TransitionMode};
 use seamless::library::id3::{write_id3v2, CoverArt, Id3Tag};
 use seamless::library::{Library, PlaylistKind, TrackField, TrackSort, SCHEMA_VERSION};
@@ -51,6 +51,162 @@ fn sqlite_library_persists_hot_cues_between_connections() {
 
 #[test]
 #[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
+fn collection_rename_rules_and_members_persist_on_disk() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let directory = std::env::temp_dir().join(format!(
+        "seamless-library-collections-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).expect("dossier temporaire");
+    let database = directory.join("collections.db");
+    fs::write(directory.join("a-quiet.wav"), b"audio quiet").expect("fichier a");
+    fs::write(directory.join("b-peak.wav"), b"audio peak").expect("fichier b");
+
+    let (quiet, peak);
+    let crate_id;
+    let smart_id;
+    let manual_id;
+    {
+        let mut library = Library::open(&database).expect("ouverture");
+        let report = library
+            .import_directory(&directory)
+            .expect("import du dossier");
+        assert_eq!(report.imported, 2);
+        let tracks = library.list_tracks().expect("liste");
+        quiet = tracks
+            .iter()
+            .find(|track| track.path.ends_with("a-quiet.wav"))
+            .expect("piste quiet")
+            .id;
+        peak = tracks
+            .iter()
+            .find(|track| track.path.ends_with("b-peak.wav"))
+            .expect("piste peak")
+            .id;
+        library
+            .update_track_analysis(quiet, Some(120.0), Some("8A"), Some(4))
+            .expect("analyse quiet");
+        library
+            .update_track_analysis(peak, Some(128.0), Some("8A"), Some(9))
+            .expect("analyse peak");
+
+        crate_id = library.create_crate("Warmup").expect("crate");
+        library
+            .rename_crate(crate_id, "Chaud")
+            .expect("renommage crate");
+        library
+            .add_track_to_crate(crate_id, quiet)
+            .expect("ajout crate");
+        assert!(library.rename_crate(crate_id, " ").is_err());
+        assert!(library.rename_crate(999_999, "Inconnu").is_err());
+
+        smart_id = library
+            .create_playlist("Filtre", PlaylistKind::Smart, Some("energy >= 8"))
+            .expect("smart playlist");
+        assert_eq!(
+            library
+                .playlist_tracks(smart_id)
+                .expect("pistes smart")
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![peak]
+        );
+        library
+            .rename_playlist(smart_id, "Filtre 2")
+            .expect("renommage playlist");
+        library
+            .update_playlist_rules(smart_id, "energy <= 5")
+            .expect("règles mises à jour");
+        assert!(library
+            .update_playlist_rules(smart_id, "BPM BETWEEN")
+            .is_err());
+        assert_eq!(
+            library
+                .playlist_tracks(smart_id)
+                .expect("pistes smart")
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![quiet]
+        );
+
+        manual_id = library
+            .create_playlist("Manuelle", PlaylistKind::Manual, None)
+            .expect("manuelle");
+        library
+            .add_track_to_playlist(manual_id, peak)
+            .expect("ajout playlist");
+        assert!(library
+            .update_playlist_rules(manual_id, "energy >= 8")
+            .is_err());
+        assert!(library.rename_playlist(manual_id, "  ").is_err());
+        assert!(library.rename_playlist(999_999, "X").is_err());
+    }
+    {
+        let mut library = Library::open(&database).expect("réouverture");
+        let crates = library.list_crates().expect("crates");
+        assert_eq!(crates.len(), 1);
+        assert_eq!(crates[0].name, "Chaud");
+        assert_eq!(
+            library
+                .crate_tracks(crate_id)
+                .expect("pistes crate")
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![quiet]
+        );
+        let playlists = library.list_playlists().expect("playlists");
+        let smart = playlists
+            .iter()
+            .find(|playlist| playlist.id == smart_id)
+            .expect("smart persistée");
+        assert_eq!(smart.name, "Filtre 2");
+        assert_eq!(smart.rules.as_deref(), Some("energy <= 5"));
+        assert_eq!(
+            library
+                .playlist_tracks(smart_id)
+                .expect("pistes smart")
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![quiet]
+        );
+        assert_eq!(
+            library
+                .playlist_tracks(manual_id)
+                .expect("pistes manuelles")
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![peak]
+        );
+        library.delete_crate(crate_id).expect("suppression crate");
+        library
+            .delete_playlist(manual_id)
+            .expect("suppression playlist");
+    }
+    {
+        let library = Library::open(&database).expect("troisième ouverture");
+        assert!(library.list_crates().expect("crates").is_empty());
+        assert_eq!(
+            library
+                .list_playlists()
+                .expect("playlists")
+                .iter()
+                .filter(|playlist| playlist.id == manual_id)
+                .count(),
+            0
+        );
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
 fn library_import_search_playlists_and_beatgrid_on_disk() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -80,6 +236,9 @@ fn library_import_search_playlists_and_beatgrid_on_disk() {
 
     let track_id;
     let saved_path;
+    let crate_id;
+    let playlist_id;
+    let manual_id;
     let grid = BeatGrid::new(0.25, 124.0).expect("beatgrid");
     {
         let mut library = Library::open(&database).expect("ouverture");
@@ -109,7 +268,7 @@ fn library_import_search_playlists_and_beatgrid_on_disk() {
             .expect("recherche");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].bpm, Some(124.0));
-        let crate_id = library.create_crate("Peak").expect("crate");
+        crate_id = library.create_crate("Peak").expect("crate");
         library
             .add_track_to_crate(crate_id, track_id)
             .expect("ajout crate");
@@ -117,7 +276,7 @@ fn library_import_search_playlists_and_beatgrid_on_disk() {
             library.crate_tracks(crate_id).expect("crate_tracks").len(),
             1
         );
-        let playlist_id = library
+        playlist_id = library
             .create_playlist(
                 "Compatible",
                 PlaylistKind::Smart,
@@ -131,6 +290,25 @@ fn library_import_search_playlists_and_beatgrid_on_disk() {
                 .len(),
             1
         );
+        manual_id = library
+            .create_playlist("Ouverture", PlaylistKind::Manual, None)
+            .expect("playlist manuelle");
+        library
+            .add_track_to_playlist(manual_id, track_id)
+            .expect("ajout playlist manuelle");
+        assert_eq!(
+            library
+                .playlist_tracks(manual_id)
+                .expect("pistes playlist manuelle")
+                .len(),
+            1
+        );
+        library
+            .record_history(track_id, 0)
+            .expect("historique platine 0");
+        library
+            .record_history(track_id, 1)
+            .expect("historique platine 1");
         let (mime, data) = library
             .load_cover(track_id)
             .expect("pochette")
@@ -157,6 +335,160 @@ fn library_import_search_playlists_and_beatgrid_on_disk() {
         assert_eq!(loaded.bpm(), grid.bpm());
         assert_eq!(loaded.anchors(), grid.anchors());
         assert_eq!(library.schema_version().expect("version"), SCHEMA_VERSION);
+
+        let tracks = library.list_tracks().expect("pistes persistées");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, track_id);
+        assert_eq!(tracks[0].title, "Nuit Électrique");
+        assert_eq!(tracks[0].artist, "DJ Test");
+        assert_eq!(tracks[0].bpm, Some(124.0));
+        assert_eq!(tracks[0].musical_key.as_deref(), Some("8A"));
+        assert_eq!(tracks[0].energy, Some(7));
+
+        let crates = library.list_crates().expect("crates persistés");
+        assert_eq!(crates.len(), 1);
+        assert_eq!(crates[0].id, crate_id);
+        assert_eq!(crates[0].name, "Peak");
+        let crate_tracks = library
+            .crate_tracks(crate_id)
+            .expect("membres crate persistés");
+        assert_eq!(crate_tracks.len(), 1);
+        assert_eq!(crate_tracks[0].id, track_id);
+
+        let playlists = library.list_playlists().expect("playlists persistées");
+        assert_eq!(playlists.len(), 2);
+        let smart = playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .expect("smart playlist persistée");
+        assert_eq!(smart.name, "Compatible");
+        assert_eq!(smart.kind, PlaylistKind::Smart);
+        assert_eq!(
+            smart.rules.as_deref(),
+            Some("bpm BETWEEN 120 AND 126 AND key == \"8A\"")
+        );
+        let smart_tracks = library
+            .playlist_tracks(playlist_id)
+            .expect("pistes smart persistées");
+        assert_eq!(smart_tracks.len(), 1);
+        assert_eq!(smart_tracks[0].id, track_id);
+
+        let manual = playlists
+            .iter()
+            .find(|playlist| playlist.id == manual_id)
+            .expect("playlist manuelle persistée");
+        assert_eq!(manual.name, "Ouverture");
+        assert_eq!(manual.kind, PlaylistKind::Manual);
+        assert_eq!(manual.rules, None);
+        let manual_tracks = library
+            .playlist_tracks(manual_id)
+            .expect("membres playlist manuelle persistés");
+        assert_eq!(manual_tracks.len(), 1);
+        assert_eq!(manual_tracks[0].id, track_id);
+
+        let history = library.recent_history(10).expect("historique persisté");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].deck, 1);
+        assert_eq!(history[1].deck, 0);
+        assert_eq!(
+            history[0].track.as_ref().map(|track| track.id),
+            Some(track_id)
+        );
+        assert_eq!(
+            history[1].track.as_ref().map(|track| track.id),
+            Some(track_id)
+        );
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
+fn legacy_tsv_import_persists_once_across_sqlite_reopens() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let directory = std::env::temp_dir().join(format!(
+        "seamless-library-legacy-tsv-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).expect("dossier temporaire");
+    let database = directory.join("legacy.db");
+    let store = directory.join("hot_cues.tsv");
+    let track_a = directory.join("legacy-a.wav");
+    let track_b = directory.join("legacy-b.wav");
+
+    let mut bank_a = HotCueBank::new();
+    assert!(bank_a.set(0, 12.5));
+    assert!(bank_a.rename(0, "Intro été".to_string()));
+    assert!(bank_a.set(2, 42.0));
+    assert!(bank_a.rename(2, "Drop".to_string()));
+    let mut bank_b = HotCueBank::new();
+    assert!(bank_b.set(1, 7.25));
+    assert!(bank_b.rename(1, "Break".to_string()));
+    save_hot_cues(&store, &track_a, &bank_a).expect("TSV piste A");
+    save_hot_cues(&store, &track_b, &bank_b).expect("TSV piste B");
+
+    {
+        let mut library = Library::open(&database).expect("ouverture");
+        assert_eq!(
+            library.import_legacy_hot_cues(&store).expect("import TSV"),
+            3
+        );
+        assert_eq!(
+            library.load_hot_cues(&track_a).expect("chargement A"),
+            bank_a
+        );
+        assert_eq!(
+            library.load_hot_cues(&track_b).expect("chargement B"),
+            bank_b
+        );
+    }
+    {
+        let mut library = Library::open(&database).expect("réouverture après import");
+        assert_eq!(
+            library.load_hot_cues(&track_a).expect("A persistée"),
+            bank_a
+        );
+        assert_eq!(
+            library.load_hot_cues(&track_b).expect("B persistée"),
+            bank_b
+        );
+        assert_eq!(
+            library
+                .import_legacy_hot_cues(&store)
+                .expect("import idempotent"),
+            0
+        );
+        let mut modified_a = bank_a.clone();
+        assert!(modified_a.rename(0, "Départ".to_string()));
+        assert!(modified_a.clear(2));
+        library
+            .save_hot_cues(&track_a, &modified_a)
+            .expect("modification après import");
+    }
+    {
+        let mut library = Library::open(&database).expect("deuxième réouverture");
+        let reloaded_a = library.load_hot_cues(&track_a).expect("A modifiée");
+        assert_eq!(
+            reloaded_a.get(0).map(|cue| cue.name.as_str()),
+            Some("Départ")
+        );
+        assert!(reloaded_a.get(2).is_none());
+        assert_eq!(
+            library.load_hot_cues(&track_b).expect("B préservée"),
+            bank_b
+        );
+        assert_eq!(
+            library
+                .import_legacy_hot_cues(&store)
+                .expect("marqueur persistant"),
+            0
+        );
+        assert_eq!(
+            library.load_hot_cues(&track_a).expect("A inchangée"),
+            reloaded_a
+        );
     }
     let _ = fs::remove_dir_all(&directory);
 }

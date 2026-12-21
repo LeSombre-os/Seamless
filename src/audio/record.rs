@@ -1,15 +1,17 @@
 //! Enregistrement master 24-bit (WAV/FLAC) et MP3 320, avec export `.cue`.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use flacenc::component::BitRepr;
-use flacenc::error::Verify;
+use flacenc::bitsink::ByteSink;
+use flacenc::component::{BitRepr, Stream};
+use flacenc::error::{Verified, Verify};
+use flacenc::source::{Context, Fill, FrameBuf};
 use rtrb::{Consumer, RingBuffer};
 
 use crate::audio::engine::{CommandError, EngineHandle, EngineShared};
@@ -191,14 +193,136 @@ impl<W: Write> Mp3Writer<W> {
     }
 }
 
+/// Encodeur FLAC 24 bits par blocs, écrit au fil de l'eau.
+///
+/// Seul l'en-tête `STREAMINFO` est réécrit à la fin (`seek`), sans accumuler
+/// la session en mémoire. Le bloc d'en-tête reste déclaré fixe
+/// (`min == max == block_size`), comme le demande la spécification pour un flux
+/// à blocs fixes : la dernière trame peut être plus courte.
+struct FlacWriter<W: Write + Seek> {
+    writer: W,
+    config: Verified<flacenc::config::Encoder>,
+    stream: Stream,
+    framebuf: FrameBuf,
+    context: Context,
+    pcm: Vec<i32>,
+    sink: ByteSink,
+    block_size: usize,
+    frame_number: usize,
+    min_frame_bytes: usize,
+    max_frame_bytes: usize,
+}
+
+impl<W: Write + Seek> FlacWriter<W> {
+    fn new(writer: W, sample_rate: u32) -> Result<Self, RecordError> {
+        let config = flacenc::config::Encoder::default()
+            .into_verified()
+            .map_err(|error| RecordError::Encode(format!("config FLAC : {error:?}")))?;
+        let block_size = config.block_size;
+        let mut stream = Stream::new(sample_rate as usize, 2, 24)
+            .map_err(|error| RecordError::Encode(format!("en-tête FLAC : {error:?}")))?;
+        stream
+            .stream_info_mut()
+            .set_block_sizes(block_size, block_size)
+            .map_err(|error| RecordError::Encode(format!("bloc FLAC : {error:?}")))?;
+        let framebuf = FrameBuf::with_size(2, block_size)
+            .map_err(|error| RecordError::Encode(format!("bloc FLAC : {error:?}")))?;
+        let mut flac = Self {
+            writer,
+            config,
+            stream,
+            framebuf,
+            context: Context::new(24, 2),
+            pcm: Vec::with_capacity(block_size * 2),
+            sink: ByteSink::new(),
+            block_size,
+            frame_number: 0,
+            min_frame_bytes: 0,
+            max_frame_bytes: 0,
+        };
+        flac.write_header()?;
+        Ok(flac)
+    }
+
+    fn write_header(&mut self) -> Result<(), RecordError> {
+        self.sink.clear();
+        self.stream
+            .write(&mut self.sink)
+            .map_err(|error| RecordError::Encode(format!("en-tête FLAC : {error:?}")))?;
+        self.writer.write_all(self.sink.as_slice())?;
+        Ok(())
+    }
+
+    fn push_frame(&mut self, left: f32, right: f32) -> Result<(), RecordError> {
+        self.pcm.push(float_to_i24(left));
+        self.pcm.push(float_to_i24(right));
+        if self.pcm.len() >= self.block_size * 2 {
+            self.encode_block()?;
+        }
+        Ok(())
+    }
+
+    /// Encode et écrit les trames accumulées dans `pcm`, puis le vide.
+    fn encode_block(&mut self) -> Result<(), RecordError> {
+        let frames = self.pcm.len() / 2;
+        if frames == 0 {
+            return Ok(());
+        }
+        self.framebuf.resize(frames);
+        self.framebuf
+            .fill_interleaved(&self.pcm)
+            .map_err(|error| RecordError::Encode(format!("bloc FLAC : {error:?}")))?;
+        self.context
+            .fill_interleaved(&self.pcm)
+            .map_err(|error| RecordError::Encode(format!("bloc FLAC : {error:?}")))?;
+        let frame = flacenc::encode_fixed_size_frame(
+            &self.config,
+            &self.framebuf,
+            self.frame_number,
+            self.stream.stream_info(),
+        )
+        .map_err(|error| RecordError::Encode(format!("encodage FLAC : {error:?}")))?;
+        self.frame_number += 1;
+        let frame_bytes = frame.count_bits() / 8;
+        self.min_frame_bytes = if self.min_frame_bytes == 0 {
+            frame_bytes
+        } else {
+            self.min_frame_bytes.min(frame_bytes)
+        };
+        self.max_frame_bytes = self.max_frame_bytes.max(frame_bytes);
+        self.sink.clear();
+        frame
+            .write(&mut self.sink)
+            .map_err(|error| RecordError::Encode(format!("écriture FLAC : {error:?}")))?;
+        self.writer.write_all(self.sink.as_slice())?;
+        self.pcm.clear();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(), RecordError> {
+        self.encode_block()?;
+        let total = self.context.total_samples();
+        let digest = self.context.md5_digest();
+        let min_frame = self.min_frame_bytes;
+        let max_frame = self.max_frame_bytes;
+        let info = self.stream.stream_info_mut();
+        info.set_total_samples(total);
+        info.set_md5_digest(&digest);
+        if max_frame > 0 {
+            info.set_frame_sizes(min_frame, max_frame)
+                .map_err(|error| RecordError::Encode(format!("en-tête FLAC : {error:?}")))?;
+        }
+        self.writer.seek(SeekFrom::Start(0))?;
+        self.write_header()?;
+        self.writer.flush()?;
+        Ok(())
+    }
+}
+
 enum Sink {
     Wav(Box<hound::WavWriter<BufWriter<File>>>),
     Mp3(Box<Mp3Writer<BufWriter<File>>>),
-    Flac {
-        file: BufWriter<File>,
-        sample_rate: u32,
-        samples: Vec<i32>,
-    },
+    Flac(Box<FlacWriter<BufWriter<File>>>),
 }
 
 impl Sink {
@@ -227,13 +351,7 @@ impl Sink {
             }
             RecordingFormat::Flac => {
                 let file = BufWriter::new(File::create(path)?);
-                // shortcut: FLAC accumule les échantillons en mémoire jusqu'à l'arrêt ;
-                // passer à un encodage par blocs pour des sessions de plusieurs heures.
-                Ok(Self::Flac {
-                    file,
-                    sample_rate,
-                    samples: Vec::new(),
-                })
+                Ok(Self::Flac(Box::new(FlacWriter::new(file, sample_rate)?)))
             }
         }
     }
@@ -245,10 +363,7 @@ impl Sink {
                 writer.write_sample(float_to_i24(right))?;
             }
             Self::Mp3(writer) => writer.write_pcm(&[left, right])?,
-            Self::Flac { samples, .. } => {
-                samples.push(float_to_i24(left));
-                samples.push(float_to_i24(right));
-            }
+            Self::Flac(writer) => writer.push_frame(left, right)?,
         }
         Ok(())
     }
@@ -257,29 +372,7 @@ impl Sink {
         match self {
             Self::Wav(writer) => (*writer).finalize().map_err(RecordError::from),
             Self::Mp3(writer) => (*writer).finish(),
-            Self::Flac {
-                mut file,
-                sample_rate,
-                samples,
-            } => {
-                let config = flacenc::config::Encoder::default()
-                    .into_verified()
-                    .map_err(|error| RecordError::Encode(format!("config FLAC : {error:?}")))?;
-                let source =
-                    flacenc::source::MemSource::from_samples(&samples, 2, 24, sample_rate as usize);
-                let stream =
-                    flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-                        .map_err(|error| {
-                            RecordError::Encode(format!("encodage FLAC : {error:?}"))
-                        })?;
-                let mut sink = flacenc::bitsink::ByteSink::new();
-                stream
-                    .write(&mut sink)
-                    .map_err(|error| RecordError::Encode(format!("écriture FLAC : {error:?}")))?;
-                file.write_all(sink.as_slice())?;
-                file.flush()?;
-                Ok(())
-            }
+            Self::Flac(writer) => (*writer).finish(),
         }
     }
 }
@@ -359,6 +452,9 @@ impl RecordingSession {
             .saturating_mul(2)
             .saturating_mul(RECORD_RING_SECONDS)
             .max(4_096);
+        // Le sink est créé avant le branchement de la prise : un chemin invalide
+        // échoue immédiatement, sans toucher au moteur.
+        let sink = Sink::create(config.format, &config.path, config.sample_rate)?;
         let (producer, consumer) = RingBuffer::new(ring_samples);
         engine.attach_master_tap(tap_index, producer)?;
         engine.set_master_tap_active(tap_index, true);
@@ -367,15 +463,11 @@ impl RecordingSession {
         let path = config.path;
         let format = config.format;
         let sample_rate = config.sample_rate;
-        let writer_path = path.clone();
         let writer_stop = Arc::clone(&stop);
         let writer_frames = Arc::clone(&frames_written);
         let spawned = thread::Builder::new()
             .name("seamless-record".to_string())
-            .spawn(move || {
-                let sink = Sink::create(format, &writer_path, sample_rate)?;
-                writer_loop(consumer, sink, writer_stop, writer_frames)
-            });
+            .spawn(move || writer_loop(consumer, sink, writer_stop, writer_frames));
         let join = match spawned {
             Ok(join) => join,
             Err(error) => {
@@ -436,6 +528,8 @@ impl RecordingSession {
 
 impl Drop for RecordingSession {
     fn drop(&mut self) {
+        // Session abandonnée sans `finish` : la prise doit cesser d'être alimentée.
+        self.shared.set_master_tap_active(self.tap_index, false);
         self.stop.store(true, Ordering::Relaxed);
         if let Some(join) = self.join.take() {
             let _ = join.join();

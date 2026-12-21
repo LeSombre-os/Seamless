@@ -668,6 +668,19 @@ impl Library {
         Ok(())
     }
 
+    /// Renomme un crate existant.
+    pub fn rename_crate(&mut self, crate_id: i64, new_name: &str) -> Result<(), LibraryError> {
+        let name = required_name(new_name, "crate")?;
+        let changed = self.connection.execute(
+            "UPDATE crates SET name = ?1 WHERE id = ?2",
+            params![name, crate_id],
+        )?;
+        if changed == 0 {
+            return Err(LibraryError::Format(format!("crate {crate_id} inconnu")));
+        }
+        Ok(())
+    }
+
     /// Ajoute une piste à un crate (idempotent).
     pub fn add_track_to_crate(&mut self, crate_id: i64, track_id: i64) -> Result<(), LibraryError> {
         self.connection.execute(
@@ -759,6 +772,61 @@ impl Library {
     pub fn delete_playlist(&mut self, playlist_id: i64) -> Result<(), LibraryError> {
         self.connection
             .execute("DELETE FROM playlists WHERE id = ?1", [playlist_id])?;
+        Ok(())
+    }
+
+    /// Renomme une playlist existante.
+    pub fn rename_playlist(
+        &mut self,
+        playlist_id: i64,
+        new_name: &str,
+    ) -> Result<(), LibraryError> {
+        let name = required_name(new_name, "playlist")?;
+        let changed = self.connection.execute(
+            "UPDATE playlists SET name = ?1 WHERE id = ?2",
+            params![name, playlist_id],
+        )?;
+        if changed == 0 {
+            return Err(LibraryError::Format(format!(
+                "playlist {playlist_id} inconnue"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Remplace les règles d'une playlist intelligente après validation.
+    pub fn update_playlist_rules(
+        &mut self,
+        playlist_id: i64,
+        rules_text: &str,
+    ) -> Result<(), LibraryError> {
+        let text = rules_text.trim();
+        if text.is_empty() {
+            return Err(LibraryError::Format("règles vides".into()));
+        }
+        rules::SmartRules::parse(text).map_err(LibraryError::Format)?;
+        let kind: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT kind FROM playlists WHERE id = ?1",
+                [playlist_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(kind) = kind else {
+            return Err(LibraryError::Format(format!(
+                "playlist {playlist_id} inconnue"
+            )));
+        };
+        if PlaylistKind::from_sql(&kind) != PlaylistKind::Smart {
+            return Err(LibraryError::Format(
+                "règles réservées aux playlists intelligentes".into(),
+            ));
+        }
+        self.connection.execute(
+            "UPDATE playlists SET rules = ?1 WHERE id = ?2",
+            params![text, playlist_id],
+        )?;
         Ok(())
     }
 
@@ -1376,6 +1444,88 @@ mod tests {
             .delete_playlist(manual)
             .expect("suppression playlist");
         assert_eq!(library.list_playlists().expect("playlists").len(), 1);
+    }
+
+    #[test]
+    fn renames_collections_and_validates_smart_rule_updates() {
+        let mut library = Library::open_in_memory().expect("base mémoire");
+        let quiet = insert_track(
+            &library,
+            "phase4-quiet.wav",
+            "Quiet",
+            "Artiste",
+            "Album",
+            120.0,
+            "8A",
+            4,
+        );
+        let peak = insert_track(
+            &library,
+            "phase4-peak.wav",
+            "Peak",
+            "Artiste",
+            "Album",
+            128.0,
+            "8A",
+            9,
+        );
+        let crate_id = library.create_crate("Ancien").expect("crate");
+        library
+            .rename_crate(crate_id, "  Nouveau  ")
+            .expect("renommage crate");
+        assert_eq!(library.list_crates().expect("crates")[0].name, "Nouveau");
+        assert!(library.rename_crate(crate_id, "  ").is_err());
+        assert!(library.rename_crate(999_999, "Fantôme").is_err());
+        library
+            .add_track_to_crate(crate_id, quiet)
+            .expect("ajout crate");
+        assert_eq!(
+            ids(library.crate_tracks(crate_id).expect("pistes crate")),
+            vec![quiet]
+        );
+
+        let smart = library
+            .create_playlist("Mix", PlaylistKind::Smart, Some("energy >= 8"))
+            .expect("smart");
+        assert_eq!(
+            ids(library.playlist_tracks(smart).expect("pistes smart")),
+            vec![peak]
+        );
+        library
+            .update_playlist_rules(smart, "energy <= 5")
+            .expect("mise à jour règles");
+        assert_eq!(
+            ids(library.playlist_tracks(smart).expect("pistes smart")),
+            vec![quiet]
+        );
+        assert!(library.update_playlist_rules(smart, "BPM BETWEEN").is_err());
+        assert!(library.update_playlist_rules(smart, "   ").is_err());
+        assert_eq!(
+            ids(library.playlist_tracks(smart).expect("règles conservées")),
+            vec![quiet]
+        );
+        library
+            .rename_playlist(smart, "Sélection")
+            .expect("renommage playlist");
+        assert!(library.rename_playlist(smart, "").is_err());
+        assert!(library.rename_playlist(999_999, "X").is_err());
+        let manual = library
+            .create_playlist("Manuelle", PlaylistKind::Manual, None)
+            .expect("playlist manuelle");
+        assert!(library
+            .update_playlist_rules(manual, "energy >= 8")
+            .is_err());
+        assert!(library
+            .update_playlist_rules(999_999, "energy >= 8")
+            .is_err());
+        let playlists = library.list_playlists().expect("playlists");
+        assert_eq!(
+            playlists
+                .iter()
+                .find(|playlist| playlist.id == smart)
+                .map(|playlist| playlist.name.as_str()),
+            Some("Sélection")
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Application egui de la Phase 2.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -33,8 +33,11 @@ use crate::dsp::effects::EffectKind;
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::dvs::{DvsDecoder, DvsPosition, TimecodeFormat, TimecodeGenerator};
 use crate::library::automix::{plan_automix, TransitionMode};
+use crate::library::import::ImportReport;
 use crate::library::youtube::YOUTUBE_MUSIC_TERMS_WARNING;
-use crate::library::{default_database_path, Library, PlaylistKind, Track, TrackField, TrackSort};
+use crate::library::{
+    default_database_path, Crate, Library, Playlist, PlaylistKind, Track, TrackField, TrackSort,
+};
 use crate::ui::waveform;
 
 const DECODE_RING_SAMPLES: usize = 96_000;
@@ -286,6 +289,14 @@ pub(crate) struct SeamlessApp {
     library_crate_name: String,
     library_playlist_name: String,
     library_playlist_rules: String,
+    library_crates: Vec<Crate>,
+    library_playlists: Vec<Playlist>,
+    library_selected_crate: Option<i64>,
+    library_selected_playlist: Option<i64>,
+    library_members: Vec<Track>,
+    library_rename_name: String,
+    library_rules_edit: String,
+    library_rules_error: Option<String>,
     library_status: String,
     #[cfg(feature = "phase6")]
     phase6: Phase6Ui,
@@ -398,6 +409,14 @@ impl SeamlessApp {
             library_crate_name: String::new(),
             library_playlist_name: String::new(),
             library_playlist_rules: String::new(),
+            library_crates: Vec::new(),
+            library_playlists: Vec::new(),
+            library_selected_crate: None,
+            library_selected_playlist: None,
+            library_members: Vec::new(),
+            library_rename_name: String::new(),
+            library_rules_edit: String::new(),
+            library_rules_error: None,
             library_status: String::new(),
             #[cfg(feature = "phase6")]
             phase6: Phase6Ui::new(),
@@ -409,6 +428,7 @@ impl SeamlessApp {
         app.refresh_devices();
         app.start_audio();
         app.refresh_library_tracks();
+        app.refresh_library_collections();
         app
     }
 
@@ -432,6 +452,102 @@ impl SeamlessApp {
             }
             None => self.library_tracks.clear(),
         }
+    }
+
+    fn refresh_library_collections(&mut self) {
+        let result = self
+            .library
+            .as_ref()
+            .map(|library| (library.list_crates(), library.list_playlists()));
+        match result {
+            Some((Ok(crates), Ok(playlists))) => {
+                self.library_crates = crates;
+                self.library_playlists = playlists;
+                if self
+                    .library_selected_crate
+                    .is_some_and(|id| !self.library_crates.iter().any(|item| item.id == id))
+                {
+                    self.library_selected_crate = None;
+                }
+                if self
+                    .library_selected_playlist
+                    .is_some_and(|id| !self.library_playlists.iter().any(|item| item.id == id))
+                {
+                    self.library_selected_playlist = None;
+                }
+            }
+            Some((Err(error), _)) | Some((_, Err(error))) => {
+                self.library_crates.clear();
+                self.library_playlists.clear();
+                self.library_error = Some(format!("collections bibliothèque : {error}"));
+            }
+            None => {
+                self.library_crates.clear();
+                self.library_playlists.clear();
+            }
+        }
+        self.refresh_library_members();
+    }
+
+    fn refresh_library_members(&mut self) {
+        let result = match (
+            self.library.as_ref(),
+            self.library_selected_playlist,
+            self.library_selected_crate,
+        ) {
+            (Some(library), Some(playlist_id), _) => Some(library.playlist_tracks(playlist_id)),
+            (Some(library), None, Some(crate_id)) => Some(library.crate_tracks(crate_id)),
+            _ => None,
+        };
+        match result {
+            Some(Ok(tracks)) => self.library_members = tracks,
+            Some(Err(error)) => {
+                self.library_members.clear();
+                self.library_error = Some(format!("membres collection : {error}"));
+            }
+            None => self.library_members.clear(),
+        }
+    }
+
+    fn import_library_paths(&mut self, paths: &[PathBuf]) {
+        let Some(library) = self.library.as_mut() else {
+            self.library_status = "Base SQLite indisponible".to_string();
+            return;
+        };
+        let mut report = ImportReport::default();
+        let mut rejected = 0usize;
+        for path in paths {
+            let outcome = if path.is_dir() {
+                library.import_directory(path)
+            } else if is_audio_path(path) {
+                library.import_files(std::slice::from_ref(path))
+            } else {
+                rejected += 1;
+                continue;
+            };
+            match outcome {
+                Ok(item) => {
+                    report.scanned += item.scanned;
+                    report.imported += item.imported;
+                    report.duplicates += item.duplicates;
+                    report.failed += item.failed;
+                    report.errors.extend(item.errors);
+                    report.warnings.extend(item.warnings);
+                }
+                Err(error) => {
+                    report.errors.push(format!("{} : {error}", path.display()));
+                }
+            }
+        }
+        self.library_status = format!(
+            "Import : {} scannés, {} ajoutés, {} doublons, {} erreurs",
+            report.scanned,
+            report.imported,
+            report.duplicates,
+            report.failed + report.errors.len() + rejected
+        );
+        self.refresh_library_tracks();
+        self.refresh_library_collections();
     }
 
     fn refresh_devices(&mut self) {
@@ -856,6 +972,7 @@ impl SeamlessApp {
                                 report.failed + report.errors.len()
                             );
                             self.refresh_library_tracks();
+                            self.refresh_library_collections();
                         }
                         Some(Err(error)) => {
                             self.library_status = format!("Import impossible : {error}");
@@ -916,21 +1033,11 @@ impl SeamlessApp {
                 let tracks = self.library_tracks.clone();
                 for track in tracks {
                     ui.horizontal(|ui| {
-                        let label = if track.title.is_empty() {
-                            track.path.clone()
-                        } else {
-                            format!(
-                                "{} — {} · {} BPM · {}",
-                                track.title,
-                                track.artist,
-                                track
-                                    .bpm
-                                    .map_or("--".to_string(), |bpm| format!("{bpm:.1}")),
-                                track.musical_key.as_deref().unwrap_or("--")
-                            )
-                        };
                         if ui
-                            .selectable_label(self.library_selected == Some(track.id), label)
+                            .selectable_label(
+                                self.library_selected == Some(track.id),
+                                track_label(&track),
+                            )
                             .clicked()
                         {
                             self.library_selected = Some(track.id);
@@ -954,31 +1061,330 @@ impl SeamlessApp {
                     .library
                     .as_mut()
                     .map(|library| library.create_crate(&name));
-                self.library_status = match result {
-                    Some(Ok(id)) => format!("Crate #{id} créé"),
+                let status = match result {
+                    Some(Ok(id)) => {
+                        self.library_crate_name.clear();
+                        self.library_selected_crate = Some(id);
+                        self.library_selected_playlist = None;
+                        self.library_rules_error = None;
+                        self.refresh_library_collections();
+                        self.library_rename_name = self
+                            .library_crates
+                            .iter()
+                            .find(|item| item.id == id)
+                            .map(|item| item.name.clone())
+                            .unwrap_or_default();
+                        format!("Crate #{id} créé")
+                    }
                     Some(Err(error)) => format!("Crate : {error}"),
                     None => "Base SQLite indisponible".to_string(),
                 };
+                self.library_status = status;
             }
         });
+        let crates = self.library_crates.clone();
+        ui.label(format!("{} crate(s)", crates.len()));
+        egui::ScrollArea::vertical()
+            .id_salt("library-crates")
+            .max_height(90.0)
+            .show(ui, |ui| {
+                for item in crates {
+                    if ui
+                        .selectable_label(self.library_selected_crate == Some(item.id), &item.name)
+                        .clicked()
+                    {
+                        self.library_selected_crate = Some(item.id);
+                        self.library_selected_playlist = None;
+                        self.library_rename_name = item.name.clone();
+                        self.library_rules_edit.clear();
+                        self.library_rules_error = None;
+                        self.refresh_library_members();
+                    }
+                }
+            });
+        if let Some(crate_id) = self.library_selected_crate {
+            ui.horizontal(|ui| {
+                ui.label("Renommer le crate");
+                ui.text_edit_singleline(&mut self.library_rename_name);
+                if ui.button("Renommer").clicked() {
+                    let name = self.library_rename_name.clone();
+                    let result = self
+                        .library
+                        .as_mut()
+                        .map(|library| library.rename_crate(crate_id, &name));
+                    let status = match result {
+                        Some(Ok(())) => {
+                            self.refresh_library_collections();
+                            "Crate renommé".to_string()
+                        }
+                        Some(Err(error)) => format!("Crate : {error}"),
+                        None => "Base SQLite indisponible".to_string(),
+                    };
+                    self.library_status = status;
+                }
+                if ui.button("Supprimer").clicked() {
+                    let result = self
+                        .library
+                        .as_mut()
+                        .map(|library| library.delete_crate(crate_id));
+                    let status = match result {
+                        Some(Ok(())) => {
+                            self.library_selected_crate = None;
+                            self.library_rename_name.clear();
+                            self.refresh_library_collections();
+                            "Crate supprimé".to_string()
+                        }
+                        Some(Err(error)) => format!("Crate : {error}"),
+                        None => "Base SQLite indisponible".to_string(),
+                    };
+                    self.library_status = status;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Ajouter la piste sélectionnée").clicked() {
+                    let result = match (self.library.as_mut(), self.library_selected) {
+                        (Some(library), Some(track_id)) => {
+                            Some(library.add_track_to_crate(crate_id, track_id))
+                        }
+                        _ => None,
+                    };
+                    let status = match result {
+                        Some(Ok(())) => {
+                            self.refresh_library_members();
+                            "Piste ajoutée au crate".to_string()
+                        }
+                        Some(Err(error)) => format!("Crate : {error}"),
+                        None => "Sélectionnez une piste de la bibliothèque".to_string(),
+                    };
+                    self.library_status = status;
+                }
+            });
+            let members = self.library_members.clone();
+            for track in members {
+                ui.horizontal(|ui| {
+                    ui.label(track_label(&track));
+                    if ui.small_button("Retirer").clicked() {
+                        let result = self
+                            .library
+                            .as_mut()
+                            .map(|library| library.remove_track_from_crate(crate_id, track.id));
+                        let status = match result {
+                            Some(Ok(())) => {
+                                self.refresh_library_members();
+                                "Piste retirée du crate".to_string()
+                            }
+                            Some(Err(error)) => format!("Crate : {error}"),
+                            None => "Base SQLite indisponible".to_string(),
+                        };
+                        self.library_status = status;
+                    }
+                });
+            }
+        }
+
         ui.horizontal(|ui| {
             ui.label("Playlist");
             ui.text_edit_singleline(&mut self.library_playlist_name);
             ui.label("Règles");
             ui.text_edit_singleline(&mut self.library_playlist_rules);
+            if ui.button("Créer manuelle").clicked() {
+                let name = self.library_playlist_name.clone();
+                let result = self
+                    .library
+                    .as_mut()
+                    .map(|library| library.create_playlist(&name, PlaylistKind::Manual, None));
+                let status = match result {
+                    Some(Ok(id)) => {
+                        self.library_playlist_name.clear();
+                        self.library_playlist_rules.clear();
+                        self.library_selected_playlist = Some(id);
+                        self.library_selected_crate = None;
+                        self.library_rename_name = name.trim().to_string();
+                        self.library_rules_edit.clear();
+                        self.library_rules_error = None;
+                        self.refresh_library_collections();
+                        format!("Playlist #{id} créée")
+                    }
+                    Some(Err(error)) => format!("Playlist : {error}"),
+                    None => "Base SQLite indisponible".to_string(),
+                };
+                self.library_status = status;
+            }
             if ui.button("Créer smart").clicked() {
                 let name = self.library_playlist_name.clone();
                 let rules = self.library_playlist_rules.clone();
                 let result = self.library.as_mut().map(|library| {
                     library.create_playlist(&name, PlaylistKind::Smart, Some(&rules))
                 });
-                self.library_status = match result {
-                    Some(Ok(id)) => format!("Smart playlist #{id} créée"),
+                let status = match result {
+                    Some(Ok(id)) => {
+                        self.library_playlist_name.clear();
+                        self.library_playlist_rules.clear();
+                        self.library_selected_playlist = Some(id);
+                        self.library_selected_crate = None;
+                        self.library_rename_name = name.trim().to_string();
+                        self.library_rules_edit = rules.trim().to_string();
+                        self.library_rules_error = None;
+                        self.refresh_library_collections();
+                        format!("Smart playlist #{id} créée")
+                    }
                     Some(Err(error)) => format!("Playlist : {error}"),
                     None => "Base SQLite indisponible".to_string(),
                 };
+                self.library_status = status;
             }
         });
+        let playlists = self.library_playlists.clone();
+        ui.label(format!("{} playlist(s)", playlists.len()));
+        egui::ScrollArea::vertical()
+            .id_salt("library-playlists")
+            .max_height(90.0)
+            .show(ui, |ui| {
+                for item in playlists {
+                    let label = match item.kind {
+                        PlaylistKind::Manual => item.name.clone(),
+                        PlaylistKind::Smart => format!("{} (smart)", item.name),
+                    };
+                    if ui
+                        .selectable_label(self.library_selected_playlist == Some(item.id), label)
+                        .clicked()
+                    {
+                        self.library_selected_playlist = Some(item.id);
+                        self.library_selected_crate = None;
+                        self.library_rename_name = item.name.clone();
+                        self.library_rules_edit = item.rules.clone().unwrap_or_default();
+                        self.library_rules_error = None;
+                        self.refresh_library_members();
+                    }
+                }
+            });
+        if let Some(playlist_id) = self.library_selected_playlist {
+            let selected = self
+                .library_playlists
+                .iter()
+                .find(|item| item.id == playlist_id)
+                .cloned();
+            if let Some(playlist) = selected {
+                ui.horizontal(|ui| {
+                    ui.label("Renommer la playlist");
+                    ui.text_edit_singleline(&mut self.library_rename_name);
+                    if ui.button("Renommer").clicked() {
+                        let name = self.library_rename_name.clone();
+                        let result = self
+                            .library
+                            .as_mut()
+                            .map(|library| library.rename_playlist(playlist_id, &name));
+                        let status = match result {
+                            Some(Ok(())) => {
+                                self.refresh_library_collections();
+                                "Playlist renommée".to_string()
+                            }
+                            Some(Err(error)) => format!("Playlist : {error}"),
+                            None => "Base SQLite indisponible".to_string(),
+                        };
+                        self.library_status = status;
+                    }
+                    if ui.button("Supprimer").clicked() {
+                        let result = self
+                            .library
+                            .as_mut()
+                            .map(|library| library.delete_playlist(playlist_id));
+                        let status = match result {
+                            Some(Ok(())) => {
+                                self.library_selected_playlist = None;
+                                self.library_rename_name.clear();
+                                self.library_rules_edit.clear();
+                                self.library_rules_error = None;
+                                self.refresh_library_collections();
+                                "Playlist supprimée".to_string()
+                            }
+                            Some(Err(error)) => format!("Playlist : {error}"),
+                            None => "Base SQLite indisponible".to_string(),
+                        };
+                        self.library_status = status;
+                    }
+                });
+                if playlist.kind == PlaylistKind::Smart {
+                    ui.label("Règles de la playlist intelligente");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.library_rules_edit)
+                            .desired_rows(2)
+                            .code_editor(),
+                    );
+                    if ui.button("Enregistrer les règles").clicked() {
+                        let rules = self.library_rules_edit.clone();
+                        let result = self
+                            .library
+                            .as_mut()
+                            .map(|library| library.update_playlist_rules(playlist_id, &rules));
+                        match result {
+                            Some(Ok(())) => {
+                                self.library_rules_error = None;
+                                self.refresh_library_collections();
+                                self.library_status =
+                                    "Règles de la playlist mises à jour".to_string();
+                            }
+                            Some(Err(error)) => {
+                                let message = format!("Règles : {error}");
+                                self.library_rules_error = Some(message.clone());
+                                self.library_status = message;
+                            }
+                            None => {
+                                self.library_rules_error =
+                                    Some("Base SQLite indisponible".to_string());
+                                self.library_status = "Base SQLite indisponible".to_string();
+                            }
+                        }
+                    }
+                    if let Some(error) = &self.library_rules_error {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        if ui.button("Ajouter la piste sélectionnée").clicked() {
+                            let result = match (self.library.as_mut(), self.library_selected) {
+                                (Some(library), Some(track_id)) => {
+                                    Some(library.add_track_to_playlist(playlist_id, track_id))
+                                }
+                                _ => None,
+                            };
+                            let status = match result {
+                                Some(Ok(())) => {
+                                    self.refresh_library_members();
+                                    "Piste ajoutée à la playlist".to_string()
+                                }
+                                Some(Err(error)) => format!("Playlist : {error}"),
+                                None => "Sélectionnez une piste de la bibliothèque".to_string(),
+                            };
+                            self.library_status = status;
+                        }
+                    });
+                }
+                let members = self.library_members.clone();
+                ui.label(format!("{} piste(s) dans la sélection", members.len()));
+                for track in members {
+                    ui.horizontal(|ui| {
+                        ui.label(track_label(&track));
+                        if playlist.kind == PlaylistKind::Manual
+                            && ui.small_button("Retirer").clicked()
+                        {
+                            let result = self.library.as_mut().map(|library| {
+                                library.remove_track_from_playlist(playlist_id, track.id)
+                            });
+                            let status = match result {
+                                Some(Ok(())) => {
+                                    self.refresh_library_members();
+                                    "Piste retirée de la playlist".to_string()
+                                }
+                                Some(Err(error)) => format!("Playlist : {error}"),
+                                None => "Base SQLite indisponible".to_string(),
+                            };
+                            self.library_status = status;
+                        }
+                    });
+                }
+            }
+        }
         ui.horizontal(|ui| {
             if ui.button("Suggérer").clicked() {
                 let reference = self
@@ -2384,14 +2790,23 @@ impl eframe::App for SeamlessApp {
         }
 
         let dropped = ui.ctx().input(|input| input.raw.dropped_files.clone());
-        for file in dropped {
-            let path = file.path().to_path_buf();
-            let index = self
-                .decks
+        if !dropped.is_empty() {
+            let paths: Vec<PathBuf> = dropped
                 .iter()
-                .position(|deck| deck.path.is_none())
-                .unwrap_or(0);
-            self.load_deck(index, path);
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            for path in &paths {
+                if path.is_dir() {
+                    continue;
+                }
+                let index = self
+                    .decks
+                    .iter()
+                    .position(|deck| deck.path.is_none())
+                    .unwrap_or(0);
+                self.load_deck(index, path.clone());
+            }
+            self.import_library_paths(&paths);
         }
     }
 }
@@ -2413,6 +2828,35 @@ fn deck_name(index: usize) -> &'static str {
         2 => "C",
         _ => "D",
     }
+}
+
+fn track_label(track: &Track) -> String {
+    if track.title.is_empty() {
+        track.path.clone()
+    } else {
+        format!(
+            "{} — {} · {} BPM · {}",
+            track.title,
+            track.artist,
+            track
+                .bpm
+                .map_or("--".to_string(), |bpm| format!("{bpm:.1}")),
+            track.musical_key.as_deref().unwrap_or("--")
+        )
+    }
+}
+
+fn is_audio_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            [
+                "mp3", "flac", "wav", "wave", "aiff", "aif", "ogg", "oga", "m4a", "mp4", "opus",
+                "aac",
+            ]
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+        })
 }
 
 fn track_field_label(field: TrackField) -> &'static str {

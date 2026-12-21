@@ -125,22 +125,35 @@ fn wav_24_recording_has_no_drop_and_writes_cue() {
 
 #[test]
 fn flac_24_recording_is_lossless_and_decodable() {
-    let frames = 4_096;
+    // Un bloc complet (4096) puis une queue courte : vérifie l'encodage au fil
+    // de l'eau, la réécriture de STREAMINFO et la conservation exacte des trames.
+    let frames = 4_096 + 5;
     let path = temp_path("take.flac");
+    let wav_path = temp_path("reference.wav");
     let config = RecordingConfig::new(RecordingFormat::Flac, &path, 48_000);
+    let wav_config = RecordingConfig::new(RecordingFormat::Wav24, &wav_path, 48_000);
     let (mut engine, mut handle) = tone_engine(frames);
-    let session = RecordingSession::start(&mut handle, config, 0).expect("démarre");
+    let wav_session = RecordingSession::start(&mut handle, wav_config, 0).expect("référence WAV");
+    let session = RecordingSession::start(&mut handle, config, 1).expect("démarre");
     render_frames(&mut engine, frames);
     let report = session.finish(&mut handle).expect("finalise");
+    let wav_report = wav_session.finish(&mut handle).expect("finalise WAV");
     assert_eq!(report.frames as usize, frames);
+    assert_eq!(wav_report.frames, report.frames);
     assert_eq!(report.overflows, 0);
     let bytes = fs::read(&path).expect("FLAC");
     assert!(bytes.starts_with(b"fLaC"), "signature FLAC absente");
     let decoded = decode_file(&path, None).expect("décodage FLAC");
     assert_eq!(decoded.sample_rate, 48_000);
-    assert!(decoded.samples.len() >= frames * 2 - 2);
+    assert_eq!(decoded.samples.len(), frames * 2);
     assert!(decoded.samples.iter().any(|sample| sample.abs() > 0.01));
+    let reference = decode_file(&wav_path, None).expect("décodage WAV");
+    assert_eq!(
+        decoded.samples, reference.samples,
+        "FLAC non sans perte face au WAV"
+    );
     let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&wav_path);
 }
 
 #[test]
@@ -172,6 +185,24 @@ fn recording_rejects_invalid_tap_index() {
         .err()
         .expect("index invalide");
     assert!(matches!(error, RecordError::Engine(_)));
+}
+
+#[test]
+fn recording_start_fails_immediately_on_invalid_path() {
+    // Le parent existe en tant que fichier : la création du WAV doit échouer
+    // dans `start`, pas à `finish`.
+    let blocker = temp_path("blocked");
+    fs::write(&blocker, b"fichier").expect("fichier bloquant");
+    let path = blocker.join("take.wav");
+    let config = RecordingConfig::new(RecordingFormat::Wav24, &path, 48_000);
+    let (_engine, mut handle) = Engine::new(48_000.0);
+    let error = RecordingSession::start(&mut handle, config, 0)
+        .err()
+        .expect("chemin invalide");
+    assert!(matches!(error, RecordError::Io(_)), "{error}");
+    assert!(!handle.master_tap_active(0));
+    assert!(!handle.master_tap_attached(0));
+    let _ = fs::remove_file(&blocker);
 }
 
 #[test]
@@ -247,6 +278,51 @@ fn broadcast_reports_http_rejection() {
     assert!(matches!(error, BroadcastError::Http(401, _)));
     let _ = &mut engine;
     server.join().expect("serveur");
+}
+
+#[test]
+fn broadcast_start_fails_immediately_when_server_is_unreachable() {
+    // Port réservé puis libéré : plus aucun serveur n'écoute.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("écoute");
+    let port = listener.local_addr().expect("adresse").port();
+    drop(listener);
+    let (_engine, mut handle) = Engine::new(48_000.0);
+    let config = BroadcastConfig::new(BroadcastProtocol::Icecast, "127.0.0.1", port, "secret");
+    let error = BroadcastSession::start(&mut handle, config, 1)
+        .err()
+        .expect("serveur injoignable");
+    assert!(matches!(error, BroadcastError::Io(_)), "{error}");
+    assert!(!handle.master_tap_active(1));
+    assert!(!handle.master_tap_attached(1));
+}
+
+#[test]
+fn dropping_unfinished_sessions_disables_master_taps() {
+    let path = temp_path("abandon.wav");
+    let config = RecordingConfig::new(RecordingFormat::Wav24, &path, 48_000);
+    let (_engine, mut handle) = Engine::new(48_000.0);
+    let recording = RecordingSession::start(&mut handle, config, 0).expect("démarre");
+    assert!(handle.master_tap_active(0));
+    drop(recording);
+    assert!(!handle.master_tap_active(0));
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("écoute");
+    let port = listener.local_addr().expect("adresse").port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("connexion");
+        let mut buffer = [0_u8; 1024];
+        let _ = stream.read(&mut buffer);
+        let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+        let mut body = Vec::new();
+        let _ = stream.read_to_end(&mut body);
+    });
+    let config = BroadcastConfig::new(BroadcastProtocol::Icecast, "127.0.0.1", port, "secret");
+    let broadcast = BroadcastSession::start(&mut handle, config, 1).expect("diffusion");
+    assert!(handle.master_tap_active(1));
+    drop(broadcast);
+    assert!(!handle.master_tap_active(1));
+    server.join().expect("serveur");
+    let _ = fs::remove_file(&path);
 }
 
 #[test]
