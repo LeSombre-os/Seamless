@@ -15,6 +15,12 @@ pub mod library;
 #[cfg(feature = "audio")]
 pub mod audio;
 
+#[cfg(feature = "broadcast")]
+pub mod broadcast;
+
+#[cfg(feature = "karaoke")]
+pub mod karaoke;
+
 #[cfg(feature = "ui")]
 pub mod ui;
 
@@ -23,6 +29,9 @@ pub mod controller;
 
 #[cfg(feature = "controllers")]
 pub mod dvs;
+
+#[cfg(feature = "video")]
+pub mod video;
 
 /// Version de l'application, issue de `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -14,6 +14,8 @@ use crate::dsp::{gains, BipolarFilter, CrossfaderCurve, EqBand, Limiter, Meter, 
 pub const DECK_COUNT: usize = 4;
 const MAX_BLOCK: usize = 2048;
 const RETIRE_CAPACITY: usize = 64;
+/// Nombre de prises master disponibles pour l'enregistrement et la diffusion.
+pub const MASTER_TAP_COUNT: usize = 2;
 /// Durée maximale d'un enregistrement Loop Recorder en secondes.
 pub const MAX_CAPTURE_SECONDS: usize = 30;
 
@@ -112,6 +114,18 @@ pub enum EngineCommand {
         /// Sample préalloué à remplir par le callback.
         sample: Arc<SamplerSample>,
     },
+    /// Branche une prise master post-limiteur (`index` dans `0..MASTER_TAP_COUNT`).
+    AttachMasterTap {
+        /// Index de la prise.
+        index: usize,
+        /// Producteur lock-free alimenté par le callback.
+        producer: Producer<f32>,
+    },
+    /// Retire une prise master ; le producteur est libéré hors callback.
+    DetachMasterTap {
+        /// Index de la prise.
+        index: usize,
+    },
 }
 
 /// Instantané des vu-mètres pour l'UI.
@@ -149,6 +163,9 @@ pub struct EngineShared {
     cue_deck: AtomicU8,
     master_beat_phase: AtomicU32,
     sampler_recording: AtomicBool,
+    master_tap_active: [AtomicBool; MASTER_TAP_COUNT],
+    master_tap_attached: [AtomicBool; MASTER_TAP_COUNT],
+    master_tap_overflows: [AtomicU64; MASTER_TAP_COUNT],
     master_peak: AtomicU32,
     master_rms: AtomicU32,
     cue_peak: AtomicU32,
@@ -195,6 +212,9 @@ impl EngineShared {
             cue_deck: AtomicU8::new(1),
             master_beat_phase: AtomicU32::new(0.0_f32.to_bits()),
             sampler_recording: AtomicBool::new(false),
+            master_tap_active: std::array::from_fn(|_| AtomicBool::new(false)),
+            master_tap_attached: std::array::from_fn(|_| AtomicBool::new(false)),
+            master_tap_overflows: std::array::from_fn(|_| AtomicU64::new(0)),
             master_peak: AtomicU32::new(0.0_f32.to_bits()),
             master_rms: AtomicU32::new(0.0_f32.to_bits()),
             cue_peak: AtomicU32::new(0.0_f32.to_bits()),
@@ -283,6 +303,13 @@ impl EngineShared {
         self.cue_underruns.load(Ordering::Relaxed)
     }
 
+    /// Nombre de blocs perdus par saturation d'une prise master.
+    pub fn master_tap_overflows(&self, index: usize) -> u64 {
+        self.master_tap_overflows
+            .get(index)
+            .map_or(0, |value| value.load(Ordering::Relaxed))
+    }
+
     /// Erreurs de périphérique.
     pub fn device_errors(&self) -> u64 {
         self.device_errors.load(Ordering::Relaxed)
@@ -296,6 +323,7 @@ pub struct EngineHandle {
     commands: Producer<EngineCommand>,
     retired: Consumer<Consumer<f32>>,
     retired_samples: Consumer<Arc<SamplerSample>>,
+    retired_taps: Consumer<Producer<f32>>,
     sample_rate: u32,
 }
 
@@ -312,6 +340,9 @@ impl EngineHandle {
         }
         while let Ok(sample) = self.retired_samples.pop() {
             drop(sample);
+        }
+        while let Ok(tap) = self.retired_taps.pop() {
+            drop(tap);
         }
     }
 
@@ -421,6 +452,60 @@ impl EngineHandle {
                 sample,
             })
             .map_err(|_| CommandError)
+    }
+
+    /// Branche une prise master post-limiteur sans bloquer le callback.
+    pub fn attach_master_tap(
+        &mut self,
+        index: usize,
+        producer: Producer<f32>,
+    ) -> Result<(), CommandError> {
+        if index >= MASTER_TAP_COUNT {
+            return Err(CommandError);
+        }
+        self.commands
+            .push(EngineCommand::AttachMasterTap { index, producer })
+            .map_err(|_| CommandError)?;
+        Ok(())
+    }
+
+    /// Détache une prise master ; le callback libère l'ancien producteur hors temps réel.
+    pub fn detach_master_tap(&mut self, index: usize) -> Result<(), CommandError> {
+        if index >= MASTER_TAP_COUNT {
+            return Err(CommandError);
+        }
+        self.commands
+            .push(EngineCommand::DetachMasterTap { index })
+            .map_err(|_| CommandError)?;
+        Ok(())
+    }
+
+    /// Active ou suspend l'alimentation d'une prise master.
+    pub fn set_master_tap_active(&self, index: usize, active: bool) {
+        if let Some(slot) = self.shared.master_tap_active.get(index) {
+            slot.store(active, Ordering::Relaxed);
+        }
+    }
+
+    /// Indique si une prise master est active.
+    pub fn master_tap_active(&self, index: usize) -> bool {
+        self.shared
+            .master_tap_active
+            .get(index)
+            .is_some_and(|slot| slot.load(Ordering::Relaxed))
+    }
+
+    /// Indique si une prise master est branchée au moteur.
+    pub fn master_tap_attached(&self, index: usize) -> bool {
+        self.shared
+            .master_tap_attached
+            .get(index)
+            .is_some_and(|slot| slot.load(Ordering::Relaxed))
+    }
+
+    /// Nombre de blocs perdus par saturation d'une prise master.
+    pub fn master_tap_overflows(&self, index: usize) -> u64 {
+        self.shared.master_tap_overflows(index)
     }
 
     /// Position du crossfader, de `0.0` (A) à `1.0` (B).
@@ -723,6 +808,8 @@ pub struct Engine {
     cue_meter: Meter,
     retire: Producer<Consumer<f32>>,
     retire_samples: Producer<Arc<SamplerSample>>,
+    retire_taps: Producer<Producer<f32>>,
+    master_taps: [Option<Producer<f32>>; MASTER_TAP_COUNT],
     deck_buffers: [Vec<f32>; DECK_COUNT],
     cue_l: Vec<f32>,
     cue_r: Vec<f32>,
@@ -741,6 +828,7 @@ impl Engine {
         let (commands, command_consumer) = RingBuffer::new(64);
         let (retire, retired) = RingBuffer::new(RETIRE_CAPACITY);
         let (retire_samples, retired_samples) = RingBuffer::new(RETIRE_CAPACITY);
+        let (retire_taps, retired_taps) = RingBuffer::new(RETIRE_CAPACITY);
         let shared = Arc::new(EngineShared::new());
         let engine = Self {
             shared: Arc::clone(&shared),
@@ -748,6 +836,8 @@ impl Engine {
             sample_rate,
             retire,
             retire_samples,
+            retire_taps,
+            master_taps: std::array::from_fn(|_| None),
             decks: std::array::from_fn(|_| Deck::new()),
             equalizers: std::array::from_fn(|_| ThreeBandEq::new(sample_rate)),
             filters: std::array::from_fn(|_| BipolarFilter::new(sample_rate)),
@@ -771,6 +861,7 @@ impl Engine {
             commands,
             retired,
             retired_samples,
+            retired_taps,
             sample_rate: sample_rate.round().max(1.0) as u32,
         };
         (engine, handle)
@@ -877,6 +968,28 @@ impl Engine {
                         self.retire_sample(sample);
                     }
                 }
+                EngineCommand::AttachMasterTap { index, producer } => {
+                    if let Some(slot) = self.master_taps.get_mut(index) {
+                        if let Some(old) = slot.replace(producer) {
+                            self.retire_tap(old);
+                        }
+                        if let Some(attached) = self.shared.master_tap_attached.get(index) {
+                            attached.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        self.retire_tap(producer);
+                    }
+                }
+                EngineCommand::DetachMasterTap { index } => {
+                    if let Some(slot) = self.master_taps.get_mut(index) {
+                        if let Some(old) = slot.take() {
+                            self.retire_tap(old);
+                        }
+                        if let Some(attached) = self.shared.master_tap_attached.get(index) {
+                            attached.store(false, Ordering::Relaxed);
+                        }
+                    }
+                }
             }
         }
     }
@@ -900,6 +1013,45 @@ impl Engine {
     fn retire_consumer(&mut self, consumer: Consumer<f32>) {
         if let Err(rtrb::PushError::Full(consumer)) = self.retire.push(consumer) {
             std::mem::forget(consumer);
+        }
+    }
+
+    /// Confie un producteur de prise retiré à l'UI ; fuite préférée à une
+    /// désallocation dans le callback si la file de retrait est saturée.
+    fn retire_tap(&mut self, tap: Producer<f32>) {
+        if let Err(rtrb::PushError::Full(tap)) = self.retire_taps.push(tap) {
+            std::mem::forget(tap);
+        }
+    }
+
+    /// Alimente les prises master actives sans bloquer ni allouer.
+    fn push_master_taps(&mut self, frames: usize) {
+        for (index, slot) in self.master_taps.iter_mut().enumerate() {
+            if !self.shared.master_tap_active[index].load(Ordering::Relaxed) {
+                continue;
+            }
+            let Some(tap) = slot.as_mut() else {
+                continue;
+            };
+            let mut dropped = 0_u64;
+            if tap.slots() >= frames * 2 {
+                for frame in 0..frames {
+                    let _ = tap.push(self.master_l[frame]);
+                    let _ = tap.push(self.master_r[frame]);
+                }
+            } else {
+                for frame in 0..frames {
+                    if tap.slots() >= 2 {
+                        let _ = tap.push(self.master_l[frame]);
+                        let _ = tap.push(self.master_r[frame]);
+                    } else {
+                        dropped += 1;
+                    }
+                }
+            }
+            if dropped > 0 {
+                self.shared.master_tap_overflows[index].fetch_add(dropped, Ordering::Relaxed);
+            }
         }
     }
 
@@ -1012,6 +1164,7 @@ impl Engine {
                 .process(&mut self.master_l[..count], &mut self.master_r[..count]);
             self.cue_limiter
                 .process(&mut self.cue_l[..count], &mut self.cue_r[..count]);
+            self.push_master_taps(count);
 
             if let Some(mut capture) = self.capture.take() {
                 let remaining = capture.frames.saturating_sub(capture.written);

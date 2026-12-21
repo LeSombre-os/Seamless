@@ -608,6 +608,67 @@ La Phase 1 est validée lorsque :
 
 **Statut : synthétique et `no_alloc` verts ; protocoles réels, carte phono et entrée matérielle non implémentés/validés.**
 
+## Phase 6 — enregistrement, diffusion, vidéo, karaoké (implémenté localement, validations réelles non exécutées)
+
+**Statut : tests automatisés verts en local ; scénarios réels ci-dessous non exécutés (serveur Icecast/Shoutcast, OBS, GPU/décodage vidéo, écoute karaoké requis).** Les prises master, encodeurs WAV/MP3/FLAC, `.cue`, client HTTP de diffusion, pipeline vidéo CPU de référence, parseur CD+G et panneau UI Phase 6 sont branchés ; décodage réel des conteneurs vidéo et backends GPU restent différés (ADR-018/019).
+
+### MT-P6-01 — Enregistrement master WAV 24-bit / MP3 320 / FLAC, `.cue` et absence de drop
+
+**Prérequis** : deux morceaux chargés A/B, sortie audio fonctionnelle, espace disque suffisant, outil d'écoute/DAW capable d'ouvrir WAV 24-bit/FLAC/MP3.
+
+1. Ouvrir le panneau « Phase 6 — Enregistrement, Diffusion, Vidéo, Karaoké », choisir WAV 24-bit, un chemin relatif ou utilisateur et un titre, puis « Démarrer l'enregistrement master ».
+2. Jouer du son sur A/B et déplacer le crossfader pendant au moins 30 s ; cliquer « Marquer » avec un titre de piste à quelques reprises, puis « Arrêter et écrire le `.cue` ».
+3. Vérifier que le WAV fait 24 bits/48 kHz stéréo, que le nombre de trames correspond à la durée sans trou/drop, que le `.cue` référence le bon fichier et contient `TRACK 01/02…` et les `INDEX 01` aux positions des marques.
+4. Répéter avec MP3 320 et FLAC ; décoder les trois fichiers dans un lecteur/DAW et vérifier la durée, le niveau, l'absence de coupure au démarrage/arrêt et la cohérence du `.cue`.
+5. Laisser une session longue (plusieurs minutes) en FLAC et surveiller la mémoire : `flacenc` accumule les échantillons jusqu'à l'arrêt (limite documentée ADR-018).
+
+**Résultat attendu** : trois formats lisibles, aucun drop, `.cue` valide, niveau master limité. **Statut : non exécuté manuellement ; tests d'intégration locaux verts (WAV 24-bit + `.cue`, FLAC et MP3 décodés par Symphonia, rejet d'index de prise invalide) et `no_alloc` avec prise master. Session longue/mémoire FLAC non mesurées.**
+
+### MT-P6-02 — Diffusion Icecast/Shoutcast réelle et capture OBS
+
+**Prérequis** : serveur Icecast ou Shoutcast accessible (hôte/port/montage/mot de passe source), client d'écoute (VLC ou navigateur), OBS Studio installé.
+
+1. Démarrer Icecast (ou Shoutcast), configurer dans le panneau Phase 6 le protocole, l'hôte, le port, le montage, le mot de passe et le nom ; cliquer « Démarrer la diffusion MP3 320 ».
+2. Ouvrir l'URL du montage dans VLC/navigateur : le flux doit être audible, non silencieux, sans clic ni coupure, avec le bon débit et le nom de station si le serveur l'affiche.
+3. Tester un mauvais mot de passe : la diffusion doit être refusée avec une erreur HTTP 401 visible, sans paniquer l'application.
+4. Dans OBS, ajouter une « Source navigateur » ou « Source média » pointant vers l'URL du flux (ou capturer la sortie master) ; vérifier l'audio dans le mixeur OBS, enregistrer/streamer 1 min et contrôler l'image et le son.
+5. Arrêter la diffusion puis la redémarrer ; vérifier que le serveur ferme proprement et que les compteurs de dépassements restent nuls en fonctionnement nominal.
+
+**Résultat attendu** : flux Icecast/Shoutcast audible, auth et métadonnées correctes, capture OBS fonctionnelle. **Statut : non exécuté (serveur et OBS requis) ; test d'intégration local vert avec serveur Icecast mocké (flux MP3 décodé et rejet HTTP 401), capture OBS documentée ici seulement.**
+
+### MT-P6-03 — Conteneurs MP4/MKV/AVI/MOV, décodage vidéo réel et backends GPU
+
+**Prérequis** : fichiers MP4, MKV, AVI et MOV réels (H.264/HEVC etc.), GPU et pilotes OpenGL/Vulkan/DirectX disponibles, écran supplémentaire pour le plein écran dédié.
+
+1. Dans le panneau Phase 6, saisir le chemin de chaque fichier et cliquer « Sonder » : vérifier la détection du conteneur et les erreurs propres pour un fichier inconnu/absent.
+2. Tenter la lecture réelle des quatre conteneurs et vérifier le décodage vidéo effectif : **non implémenté dans cette build** (seul le sondage existe, ADR-019) ; noter le résultat pour la suite.
+3. Lorsque le backend GPU sera branché, basculer successivement OpenGL, Vulkan et DirectX et vérifier l'absence de corruption, la fluidité et le plein écran sur l'écran dédié.
+4. Mesurer la synchronisation vidéo/audio avec un clap ou un compteur de trames : objectif ±1 frame.
+
+**Résultat attendu** : conteneurs identifiés, décodage/GPU réels fonctionnels, sync ±1 frame. **Statut : non exécuté ; sondage et pipeline CPU synthétique testés localement. Décodage MP4/MKV/AVI/MOV réel, backends GPU réels et plein écran dédié restent à faire.**
+
+### MT-P6-04 — Transitions synchronisées au crossfader, LUT, flou, glitch et visualiseur FFT
+
+**Prérequis** : deux sources vidéo avec repères visuels (une fois le décodage réel disponible), fichier LUT `.cube`, audio actif.
+
+1. Régler la transition sur Coupe/Fondu/Balayage/Glitch et déplacer le crossfader A/B : l'image doit suivre la position du crossfader sans décalage perceptible ; vérifier aussi l'aperçu CPU synthétique du panneau.
+2. Charger une LUT `.cube` puis la retirer : les couleurs doivent changer de façon cohérente et revenir à l'état initial ; tester un fichier LUT invalide et vérifier le message d'erreur.
+3. Régler flou (0 à 8) et glitch (0 à 1) : l'effet doit être visible, borné et sans plantage ; activer/désactiver le visualiseur FFT et vérifier que les barres réagissent au spectre audio.
+4. Cliquer « Plein écran » puis quitter : la fenêtre bascule correctement ; vérifier ensuite une sortie dédiée sur second écran lorsque disponible.
+
+**Résultat attendu** : transition synchronisée, shaders LUT/flou/glitch visibles et visualiseur FFT réactif. **Statut : non exécuté visuellement ; tests unitaires LUT/flou/glitch/FFT/transition et test d'intégration pipeline verts localement. Rendu GPU réel et synchronisation ±1 frame à confirmer.**
+
+### MT-P6-05 — Karaoké MP3+G / CDG réel lisible
+
+**Prérequis** : couple réel `chanson.mp3` + `chanson.cdg` (même radical), sortie audio active, accents/paroles connus.
+
+1. Dans le panneau Phase 6, charger le chemin du MP3 ou du CDG : vérifier le nombre de paquets et la détection de la paire ; tester un couple manquant et vérifier l'erreur.
+2. Cliquer « Lancer sur la platine A » : la musique doit démarrer sur A et l'image karaoké 300×216 doit afficher les paroles aux bons moments, avec couleurs, bordure, défilement et transparence corrects.
+3. Vérifier la synchronisation paroles/chant sur plusieurs minutes, puis « Arrêter la platine A » et relancer ; vérifier qu'aucun paquet n'est perdu et que l'affichage reste lisible.
+4. Tester un CDG bidon (taille non multiple de 24) : erreur explicite sans panique.
+
+**Résultat attendu** : paroles lisibles et synchronisées avec l'audio. **Statut : non exécuté avec un vrai MP3+G ; tests unitaires CDG (tuile/timeline/taille) et test d'intégration rendu verts localement. Lecture audio/visuelle réelle à valider.**
+
 ## À compléter aux phases suivantes
 
 Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec leurs prérequis, commandes et résultats attendus au moment de la phase correspondante.
@@ -619,4 +680,4 @@ Ces scénarios ne sont **pas** validés à ce jour ; ils seront rédigés avec l
 | Phase 3 — Bibliothèque et streaming | Scénarios MT-P3-01 à MT-P3-05 ci-dessus |
 | Phase 4 — Effets, sampler, stems | MT-P4-01 à MT-P4-04 ci-dessus ; validations réelles (CPU, écoute, SNR Demucs, stabilité 30 min) à exécuter sur matériel |
 | Phase 5 — Matériel | MT-P5-01 à MT-P5-03 ci-dessus ; validations réelles (DDJ-400/LEDs/écrans, carte phono, timecodes propriétaires, latence < 2 ms) à exécuter sur matériel |
-| Phase 6 — Enregistrement, vidéo, broadcast | WAV/MP3/FLAC et cue, Icecast/Shoutcast, lecture vidéo et karaoké, synchronisation audio/vidéo ±1 frame |
+| Phase 6 — Enregistrement, vidéo, broadcast | MT-P6-01 à MT-P6-05 ci-dessus ; validations réelles (Icecast/Shoutcast + OBS, décodage GPU MP4/MKV/AVI/MOV, sync ±1 frame, karaoké MP3+G) à exécuter sur matériel |

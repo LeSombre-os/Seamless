@@ -96,8 +96,12 @@ Détail et validations restantes : [`docs/phase-4-todo.md`](phase-4-todo.md).
 
 ## Phase 6 — Enregistrement, Broadcast, Vidéo, Karaoké
 
-**Statut : à venir**
+**Statut : implémentation locale terminée (6.1 à 6.4, pipeline vidéo CPU de référence) ; validations réelles serveur/GPU/décodage/écoute restant `[ ]`**
 
-- Master WAV 24-bit / MP3 320 / FLAC, `.cue`, Icecast/Shoutcast, capture OBS documentée
-- Vidéo OpenGL/Vulkan/DirectX, MP4/MKV/AVI/MOV, karaoké MP3+G/CDG, transitions sync crossfader, shaders LUT/blur/glitch, visualizers FFT, plein écran
-- Critères : WAV sans drop, cue valide, Icecast audible (test manuel), vidéo/audio sync ±1 frame, karaoké lisible.
+- [x] 6.1 Enregistrement maître : prises lock-free post-limiteur dans le moteur, WAV 24-bit (`hound`), MP3 320 (`chelys-mp3`), FLAC (`flacenc`), `.cue` ; tests d'intégration et `no_alloc` (ADR-018). [ ] Écoute réelle, session longue et limite mémoire FLAC streaming.
+- [x] 6.2 Diffusion : client HTTP `PUT` Icecast/Shoutcast avec Basic Auth et en-têtes `icy-*`, MP3 320, serveur mocké ; capture OBS documentée. [ ] Flux Icecast/Shoutcast réel audible et capture OBS réelle.
+- [x] 6.3 Vidéo : sondage MP4/MKV/AVI/MOV, transitions synchronisées au crossfader, LUT `.cube` trilinéaire, flou boîte, glitch déterministe, visualiseur FFT (`rustfft`), aperçu CPU et plein écran UI (ADR-019). [ ] Décodage vidéo réel, backends GPU OpenGL/Vulkan/DirectX et sortie dédiée.
+- [x] 6.4 Karaoké : parseur CD+G 24 octets, palette 12 bits, tuiles 6×12, mémoire/bordure/défilement/transparence, association MP3+G, rendu 300×216 et lecture dans l'UI. [ ] Karaoké MP3+G réel lisible et synchronisé.
+- Critères : [x] WAV 24-bit sans drop et `.cue` valide en tests, [x] FLAC/MP3 décodables en tests, [x] diffusion mockée et rejet 401, [x] transitions/LUT/flou/glitch/FFT et rendu CD+G testés, [x] `no_alloc` avec prise master ; [ ] Icecast audible en réel, [ ] vidéo/audio synchronisés ±1 frame visibles, [ ] karaoké réel lisible, [ ] décodage MP4/MKV/AVI/MOV et GPU réels.
+
+Détail et validations restantes : [`docs/phase-6-todo.md`](phase-6-todo.md), ADR-018 et ADR-019.

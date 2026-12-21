@@ -179,3 +179,11 @@ Limiteur brickwall master (-0.3 dBFS, look-ahead ≥ 1.5 ms) → MasterDevice
 - Les ecrans jogwheel Pioneer/Denon/Numark utilisent des trames locales documentees et `display_text` ; les LED sortent via `send_led_feedback` (Note On 127 / Note Off 0).
 - `LuaSandbox` (`mlua 0.12.3`, Lua 5.4 vendored, ADR-016) retire os/io/package/debug/dofile/loadfile/load/require/coroutine/string.dump, expose deck/fx/sampler et applique un quota d'instructions par hook. Les callbacks produisent des `ScriptAction` consommees hors callback audio.
 - `src/dvs.rs` genere et decode un timecode stereo synthetique en quadrature (Serato 1 kHz, Traktor 2 kHz, VirtualDJ 1,5 kHz) : `DvsDecoder::process_block` est sans allocation, retourne position/pitch/vitesse/confiance/format et ignore silence/NaN/entree impaire. Les protocoles reels et l'entree phono restent a valider.
+
+## Enregistrement, diffusion, video et karaoke (Phase 6)
+
+- Le moteur expose deux prises master lock-free (`MASTER_TAP_COUNT = 2`) alimentees apres le limiteur brickwall ; l'attache/detachement passe par le ring de commandes et les producteurs retires sont liberes hors callback (`retire_taps` / `drain_retired`).
+- `src/audio/record.rs` encode en WAV 24-bit (`hound`), MP3 320 (`chelys-mp3`) ou FLAC (`flacenc`, echantillons accumules en memoire jusqu'a l'arret) dans un thread dedie et ecrit les feuilles `.cue`. `src/broadcast.rs` envoie le MP3 320 en HTTP `PUT` vers Icecast/Shoutcast avec `Authorization: Basic` et en-tetes `icy-*` (ADR-018).
+- `src/video.rs` fournit le pipeline CPU de reference : sondage de conteneurs MP4/MKV/AVI/MOV, transitions `Cut`/`Crossfade`/`Wipe`/`Glitch` pilotees par le crossfader, `ColorLut` `.cube` trilineraire, flou boite, glitch deterministe et `FftVisualizer` (`rustfft`). Aucun decodage video reel ni backend GPU n'est embarque (ADR-019).
+- `src/karaoke.rs` parse les paquets CD+G de 24 octets (palette 12 bits, tuiles 6x12, memoire/bordure/defilement/transparence), associe MP3 et `.cdg` et rend en 300x216 a 300 paquets/s.
+- `src/ui/phase6.rs` expose le panneau enregistrement/`.cue`, diffusion, video (apercu CPU synthetique, LUT, flou, glitch, FFT, plein ecran) et karaoke (lancement sur la platine A). Les validations materielles, serveur et GPU restent `[ ]`.

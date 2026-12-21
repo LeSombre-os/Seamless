@@ -63,6 +63,14 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 - UI panneau « Contrôleurs » : simulation DDJ-400 virtuelle, Learn/LED/écrans, HID virtuel, DVS synthétique et exécution de scripts Lua.
 - Limites : `midir`/`hidapi` non activés par défaut (CI sans `libudev`, matériel absent — ADR-017) ; protocoles DVS réels, carte phono, DDJ-400/LEDs/écrans physiques et latences restent `[ ]` (MT-P5-01 à MT-P5-03).
 
+## Fonctionnalités Phase 6 (implémentation locale terminée, validations réelles restantes)
+
+- Enregistrement maître (`src/audio/record.rs`) : prises lock-free post-limiteur, WAV 24-bit, MP3 320 et FLAC, marqueurs et feuille `.cue` ; encodage dans un thread dédié, sans allocation dans le callback audio.
+- Diffusion (`src/broadcast.rs`) : client HTTP `PUT` Icecast/Shoutcast avec Basic Auth et en-têtes `icy-*`, encodage MP3 320.
+- Vidéo (`src/video.rs`) : sondage MP4/MKV/AVI/MOV, transitions synchronisées au crossfader, LUT `.cube`, flou, glitch, visualiseur FFT et pipeline CPU de référence ; panneau UI avec aperçu et plein écran.
+- Karaoké (`src/karaoke.rs`) : parseur CD+G, rendu 300×216, association MP3+G et lecture dans l'UI.
+- Limites : décodage réel des flux vidéo, backends GPU OpenGL/Vulkan/DirectX, serveur Icecast/Shoutcast audible, capture OBS, synchronisation visible ±1 frame et karaoké MP3+G réel restent `[ ]` (ADR-018/019, MT-P6-01 à MT-P6-05). `flacenc` accumule les échantillons FLAC en mémoire jusqu'à l'arrêt.
+
 ## Limites connues des Phases 1 à 4
 
 - Phase 4.1 : seuls les 15 effets internes sont disponibles ; l'hôte VST3/AU sandboxé n'est pas implémenté et aucun effet n'a été validé à l'écoute sur matériel réel. Le CPU audio avec 3 effets/deck + 3 master (< 5 % visé), l'absence de clic/saturation à l'écoute et la stabilité en charge restent à mesurer (MT-P4-01). Les effets sont appliqués par blocs dans le callback avec des buffers préalloués, sans I/O ni allocation.
@@ -84,7 +92,7 @@ Logiciel de DJing professionnel, temps réel, local-first et multiplateforme (Wi
 ## Stack
 
 - **Rust stable**, MSRV 1.95
-- `cpal`, `symphonia`, `signalsmith-stretch`, `rusqlite` (SQLite `bundled`), `ureq` (TLS), `serde_json`, `sha2`, `base64`, `rand`, `aes-gcm`, `crypto_secretbox`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`
+- `cpal`, `symphonia`, `signalsmith-stretch`, `rusqlite` (SQLite `bundled`), `ureq` (TLS), `serde_json`, `sha2`, `base64`, `rand`, `aes-gcm`, `crypto_secretbox`, `eframe`/`egui` (Glow), `rtrb`, `rustfft`, `hound`, `flacenc`, `chelys-mp3` (Phase 6 optionnelle)
 - CI : GitHub Actions, matrice Ubuntu / macOS / Windows, `rustfmt`, `clippy`, sanitizers, Miri, couverture ≥ 60 % sur le code testable
 
 ## Démarrage

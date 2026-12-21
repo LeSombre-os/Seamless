@@ -14,7 +14,12 @@ audio = ["dep:cpal", "dep:symphonia", "dep:signalsmith-stretch"]
 library = ["dep:rusqlite", "dep:ureq", "dep:serde_json", "dep:sha2", "dep:base64", "dep:rand", "dep:aes-gcm", "dep:crypto_secretbox"]
 ui = ["dep:eframe", "library"]
 controllers = ["dep:serde_json", "dep:mlua"]
-app = ["audio", "ui", "controllers"]
+record = ["audio", "dep:hound", "dep:flacenc", "dep:chelys-mp3"]
+broadcast = ["record"]
+video = ["audio"]
+karaoke = ["audio", "video"]
+phase6 = ["record", "broadcast", "video", "karaoke"]
+app = ["audio", "ui", "controllers", "phase6"]
 asio = ["audio", "cpal/asio"]
 jack = ["audio", "cpal/jack"]
 
@@ -39,9 +44,9 @@ rand = { version = "0.8.5", optional = true }
 aes-gcm = { version = "0.10.3", optional = true }
 crypto_secretbox = { version = "0.1.1", optional = true }
 mlua = { version = "0.12.3", optional = true, default-features = false, features = ["lua54", "vendored"] }
-
-[dev-dependencies]
-hound = "3.5.1"
+hound = { version = "3.5.1", optional = true }
+flacenc = { version = "0.5.1", optional = true, default-features = false }
+chelys-mp3 = { version = "0.0.4", optional = true }
 
 [profile.release]
 lto = "thin"

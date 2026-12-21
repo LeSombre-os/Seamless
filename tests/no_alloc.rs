@@ -196,6 +196,42 @@ fn engine_render_with_active_sampler_does_not_allocate() {
     );
 }
 
+#[test]
+fn engine_render_with_master_tap_does_not_allocate() {
+    let (mut engine, mut handle) = Engine::new(48_000.0);
+    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(131_072);
+    handle.attach_master_tap(0, producer).expect("attach tap");
+    handle.set_master_tap_active(0, true);
+    let mut master = vec![0.0_f32; 512];
+    let mut cue = vec![0.0_f32; 512];
+    engine.render(&mut master, &mut cue);
+    start_measure();
+    for _ in 0..100 {
+        engine.render(&mut master, &mut cue);
+    }
+    let (allocations, deallocations) = stop_measure();
+    assert_eq!(
+        allocations, 0,
+        "le callback audio a alloué avec la prise master"
+    );
+    assert_eq!(
+        deallocations, 0,
+        "le callback audio a désalloué avec la prise master"
+    );
+    handle.set_master_tap_active(0, false);
+    drop(consumer);
+    handle.detach_master_tap(0).expect("détache la prise");
+    start_measure();
+    engine.render(&mut master, &mut cue);
+    let (allocations, deallocations) = stop_measure();
+    assert_eq!(allocations, 0);
+    assert_eq!(deallocations, 0);
+    start_measure();
+    handle.drain_retired();
+    let (_, deallocations_after) = stop_measure();
+    assert!(deallocations_after > 0);
+}
+
 #[cfg(feature = "controllers")]
 #[test]
 fn dvs_decoder_process_block_does_not_allocate() {

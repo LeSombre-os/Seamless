@@ -9,6 +9,9 @@ use std::time::Instant;
 
 use eframe::egui;
 
+#[cfg(feature = "phase6")]
+use super::phase6::Phase6Ui;
+
 use crate::analysis::{bpm_from_taps, AnalysisResult, BeatGrid};
 use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
@@ -284,6 +287,8 @@ pub(crate) struct SeamlessApp {
     library_playlist_name: String,
     library_playlist_rules: String,
     library_status: String,
+    #[cfg(feature = "phase6")]
+    phase6: Phase6Ui,
     status: String,
     frames: u32,
     fps: f32,
@@ -394,6 +399,8 @@ impl SeamlessApp {
             library_playlist_name: String::new(),
             library_playlist_rules: String::new(),
             library_status: String::new(),
+            #[cfg(feature = "phase6")]
+            phase6: Phase6Ui::new(),
             status: "Prêt".to_string(),
             frames: 0,
             fps: 0.0,
@@ -2319,6 +2326,20 @@ impl eframe::App for SeamlessApp {
             egui::CollapsingHeader::new("Contrôleurs (MIDI/HID, Lua, DVS)")
                 .default_open(false)
                 .show(ui, |ui| self.controllers_panel(ui));
+            #[cfg(feature = "phase6")]
+            {
+                egui::CollapsingHeader::new("Phase 6 — Enregistrement, Diffusion, Vidéo, Karaoké")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let crossfader = self.engine.crossfader();
+                        let phase6 = &mut self.phase6;
+                        let engine = &mut self.engine;
+                        if let Some(path) = phase6.panel(ui, engine, self.sample_rate, crossfader) {
+                            actions.push(DeckAction::Load(0, path));
+                            actions.push(DeckAction::Play(0));
+                        }
+                    });
+            }
             ui.separator();
             egui::CollapsingHeader::new("Bibliothèque")
                 .default_open(false)
@@ -2332,6 +2353,17 @@ impl eframe::App for SeamlessApp {
                      Lua 5.4 sandboxés avec quota, DVS synthétique Serato/Traktor/VirtualDJ. \
                      Backends réels (midir/hidapi), matériel, carte phono, protocoles propriétaires \
                      et mesures réelles restent à valider. Limiteur brickwall toujours dernier.",
+                )
+                .small()
+                .weak(),
+            );
+            #[cfg(feature = "phase6")]
+            ui.label(
+                egui::RichText::new(
+                    "Phase 6 : enregistrement master WAV 24-bit / MP3 320 / FLAC avec .cue, diffusion \
+                     Icecast/Shoutcast HTTP, pipeline vidéo CPU (transitions synchronisées, LUT, flou, \
+                     glitch, visualiseur FFT), karaoké CDG et plein écran. Décodage GPU réel, flux \
+                     Icecast audible et karaoké MP3+G réel restent à valider manuellement.",
                 )
                 .small()
                 .weak(),
@@ -2366,6 +2398,8 @@ impl eframe::App for SeamlessApp {
 
 impl Drop for SeamlessApp {
     fn drop(&mut self) {
+        #[cfg(feature = "phase6")]
+        self.phase6.shutdown(&mut self.engine);
         for deck in &mut self.decks {
             deck.stop();
         }
