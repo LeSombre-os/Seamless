@@ -48,6 +48,9 @@ hound = { version = "3.5.1", optional = true }
 flacenc = { version = "0.5.1", optional = true, default-features = false }
 chelys-mp3 = { version = "0.0.4", optional = true }
 
+[dev-dependencies]
+hound = "3.5.1"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

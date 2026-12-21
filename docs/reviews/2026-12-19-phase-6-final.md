@@ -10,9 +10,10 @@
   `karaoke`, `phase6` ; `app = ["audio", "ui", "controllers", "phase6"]`.
   Dépendances optionnelles : `hound 3.5.1` (Apache-2.0),
   `flacenc 0.5.1` (`default-features = false`, Apache-2.0) et
-  `chelys-mp3 0.0.4` (MIT), compatibles MIT — ADR-018. Suppression du bloc
-  `[dev-dependencies]` (hound est désormais une dépendance optionnelle
-  classique). Aucune dépendance vidéo/karaoké ajoutée (`rustfft` déjà présent).
+  `chelys-mp3 0.0.4` (MIT), compatibles MIT — ADR-018. `hound` reste déclaré
+  en `[dev-dependencies]` pour `tests/decode.rs`, compilé sous
+  `--no-default-features --features audio` par les sanitizers. Aucune
+  dépendance vidéo/karaoké ajoutée (`rustfft` déjà présent).
 - `src/audio/engine.rs` : prises master lock-free (`MASTER_TAP_COUNT = 2`),
   commandes `AttachMasterTap`/`DetachMasterTap`, alimentation `push_master_taps`
   après le limiteur brickwall, retrait des producteurs hors callback via
@@ -68,6 +69,9 @@
   + 7 `phase6` + 1 `smoke` = 226 tests, 0 échec.
 - `cargo test --locked --no-default-features` : OK — 73 tests lib + 1 autre,
   0 échec.
+- `cargo test --locked --no-default-features --features audio --all-targets` :
+  OK — 135 tests lib + 9 `decode` + 1 `hot_cues` + 6 `no_alloc` + 1 `smoke`,
+  0 échec (configuration des sanitizers).
 - `cargo test --locked --doc` : OK — 0 test, 0 échec.
 - `cargo build --locked --release` : OK.
 - `git diff --check` : seuls avertissements CRLF Markdown attendus sur Windows.
