@@ -1,0 +1,33 @@
+name: Licences
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: license-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deny:
+    name: Licences et dépendances (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Rust stable explicite : l'image par défaut de l'action embarque Rust
+      # 1.85 alors que le projet déclare rust-version = "1.95".
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: stable
+          log-level: warn
+          command: check licenses bans sources advisories
+          arguments: --all-features --locked

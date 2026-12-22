@@ -2,6 +2,7 @@
 //! import, collections, aide à la sélection, automix et YouTube Music.
 
 pub mod automix;
+pub mod background;
 pub mod http;
 pub mod id3;
 pub mod import;
@@ -11,7 +12,7 @@ pub mod youtube;
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -218,6 +219,10 @@ impl Library {
     }
 
     fn from_connection(connection: Connection) -> Result<Self, LibraryError> {
+        connection.busy_timeout(Duration::from_secs(5))?;
+        // WAL laisse l'UI lire pendant l'import en arrière-plan ; best-effort si indisponible.
+        let _: Result<String, rusqlite::Error> =
+            connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0));
         connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         let mut library = Self { connection };
         library.migrate()?;

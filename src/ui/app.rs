@@ -1,7 +1,7 @@
 //! Application egui de la Phase 2.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -29,16 +29,17 @@ use crate::deck::{
     slice_range, HotCueBank, LoopRoll, PlaybackControl, SlipClock, SyncController, HOT_CUE_SLOTS,
     SLICER_SLICES,
 };
+use crate::diagnostics::{AudioSnapshot, CounterKind, DiagnosticsMonitor};
 use crate::dsp::effects::EffectKind;
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::dvs::{DvsDecoder, DvsPosition, TimecodeFormat, TimecodeGenerator};
 use crate::library::automix::{plan_automix, TransitionMode};
-use crate::library::import::ImportReport;
+use crate::library::background::{BackgroundImporter, ImportUpdate};
 use crate::library::youtube::YOUTUBE_MUSIC_TERMS_WARNING;
 use crate::library::{
     default_database_path, Crate, Library, Playlist, PlaylistKind, Track, TrackField, TrackSort,
 };
-use crate::ui::waveform;
+use crate::ui::{theme, waveform};
 
 const DECODE_RING_SAMPLES: usize = 96_000;
 
@@ -279,6 +280,8 @@ pub(crate) struct SeamlessApp {
     sync_master: u8,
     cue_store_path: Option<PathBuf>,
     library: Option<Library>,
+    library_database_path: Option<PathBuf>,
+    library_importer: Option<BackgroundImporter>,
     library_error: Option<String>,
     library_import_path: String,
     library_search: String,
@@ -300,6 +303,7 @@ pub(crate) struct SeamlessApp {
     library_status: String,
     #[cfg(feature = "phase6")]
     phase6: Phase6Ui,
+    diagnostics: DiagnosticsMonitor,
     status: String,
     frames: u32,
     fps: f32,
@@ -308,11 +312,12 @@ pub(crate) struct SeamlessApp {
 
 impl SeamlessApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        theme::apply_theme(&cc.egui_ctx);
         let (orphan_engine, engine) = Engine::new(48_000.0);
         drop(orphan_engine);
         let (analysis_tx, analysis_rx) = mpsc::channel();
         let mut library_error = None;
+        let mut library_database_path = None;
         let library = match default_database_path() {
             Some(path) => match Library::open(&path) {
                 Ok(mut library) => {
@@ -321,6 +326,7 @@ impl SeamlessApp {
                             library_error = Some(format!("import hot cues TSV : {error}"));
                         }
                     }
+                    library_database_path = Some(path);
                     Some(library)
                 }
                 Err(error) => {
@@ -399,6 +405,8 @@ impl SeamlessApp {
             sync_master: 0,
             cue_store_path: default_cue_store_path(),
             library,
+            library_database_path,
+            library_importer: None,
             library_error,
             library_import_path: String::new(),
             library_search: String::new(),
@@ -420,6 +428,7 @@ impl SeamlessApp {
             library_status: String::new(),
             #[cfg(feature = "phase6")]
             phase6: Phase6Ui::new(),
+            diagnostics: DiagnosticsMonitor::new(),
             status: "Prêt".to_string(),
             frames: 0,
             fps: 0.0,
@@ -509,45 +518,75 @@ impl SeamlessApp {
         }
     }
 
-    fn import_library_paths(&mut self, paths: &[PathBuf]) {
-        let Some(library) = self.library.as_mut() else {
+    fn start_library_import(&mut self, paths: Vec<PathBuf>) {
+        if self.library.is_none() {
+            self.library_status = "Base SQLite indisponible".to_string();
+            return;
+        }
+        if self.library_importer.is_some() {
+            self.library_status = "Import déjà en cours".to_string();
+            return;
+        }
+        let Some(database_path) = self.library_database_path.clone() else {
             self.library_status = "Base SQLite indisponible".to_string();
             return;
         };
-        let mut report = ImportReport::default();
-        let mut rejected = 0usize;
-        for path in paths {
-            let outcome = if path.is_dir() {
-                library.import_directory(path)
-            } else if is_audio_path(path) {
-                library.import_files(std::slice::from_ref(path))
-            } else {
-                rejected += 1;
-                continue;
-            };
-            match outcome {
-                Ok(item) => {
-                    report.scanned += item.scanned;
-                    report.imported += item.imported;
-                    report.duplicates += item.duplicates;
-                    report.failed += item.failed;
-                    report.errors.extend(item.errors);
-                    report.warnings.extend(item.warnings);
-                }
-                Err(error) => {
-                    report.errors.push(format!("{} : {error}", path.display()));
+        if paths.is_empty() {
+            self.library_status = "Aucun chemin à importer".to_string();
+            return;
+        }
+        self.library_status = format!("Import en cours : {} chemin(s)", paths.len());
+        self.library_importer = Some(BackgroundImporter::spawn(database_path, paths));
+    }
+
+    fn poll_library_import(&mut self) {
+        let mut updates = Vec::new();
+        if let Some(importer) = self.library_importer.as_ref() {
+            while let Some(update) = importer.try_recv() {
+                let terminal =
+                    matches!(update, ImportUpdate::Finished(_) | ImportUpdate::Failed(_));
+                updates.push(update);
+                if terminal {
+                    break;
                 }
             }
         }
-        self.library_status = format!(
-            "Import : {} scannés, {} ajoutés, {} doublons, {} erreurs",
-            report.scanned,
-            report.imported,
-            report.duplicates,
-            report.failed + report.errors.len() + rejected
-        );
-        self.refresh_library_tracks();
-        self.refresh_library_collections();
+        for update in updates {
+            match update {
+                ImportUpdate::Progress(progress) => {
+                    self.library_status = format!(
+                        "Import en cours : {}/{} scannés, {} ajoutés, {} doublons, {} erreurs",
+                        progress.scanned,
+                        progress.total,
+                        progress.imported,
+                        progress.duplicates,
+                        progress.failed
+                    );
+                }
+                ImportUpdate::Finished(report) => {
+                    self.library_importer = None;
+                    self.library_status = format!(
+                        "Import : {} scannés, {} ajoutés, {} doublons, {} erreurs",
+                        report.scanned, report.imported, report.duplicates, report.failed
+                    );
+                    self.refresh_library_tracks();
+                    self.refresh_library_collections();
+                    if !report.errors.is_empty() {
+                        let message = format!("Import : {}", report.errors.join(" ; "));
+                        self.library_error = Some(match self.library_error.take() {
+                            Some(existing) => format!("{existing} ; {message}"),
+                            None => message,
+                        });
+                    }
+                }
+                ImportUpdate::Failed(error) => {
+                    self.library_importer = None;
+                    self.library_status = format!("Import impossible : {error}");
+                    self.refresh_library_tracks();
+                    self.refresh_library_collections();
+                }
+            }
+        }
     }
 
     fn refresh_devices(&mut self) {
@@ -958,29 +997,7 @@ impl SeamlessApp {
                 if path.as_os_str().is_empty() {
                     self.library_status = "Indiquez un dossier à importer".to_string();
                 } else {
-                    let result = self
-                        .library
-                        .as_mut()
-                        .map(|library| library.import_directory(&path));
-                    match result {
-                        Some(Ok(report)) => {
-                            self.library_status = format!(
-                                "Import : {} scannés, {} ajoutés, {} doublons, {} erreurs",
-                                report.scanned,
-                                report.imported,
-                                report.duplicates,
-                                report.failed + report.errors.len()
-                            );
-                            self.refresh_library_tracks();
-                            self.refresh_library_collections();
-                        }
-                        Some(Err(error)) => {
-                            self.library_status = format!("Import impossible : {error}");
-                        }
-                        None => {
-                            self.library_status = "Base SQLite indisponible".to_string();
-                        }
-                    }
+                    self.start_library_import(vec![path]);
                 }
             }
         });
@@ -1042,10 +1059,10 @@ impl SeamlessApp {
                         {
                             self.library_selected = Some(track.id);
                         }
-                        if ui.small_button("A").clicked() {
+                        if theme::button_small(ui, "A").clicked() {
                             actions.push(DeckAction::Load(0, PathBuf::from(&track.path)));
                         }
-                        if ui.small_button("B").clicked() {
+                        if theme::button_small(ui, "B").clicked() {
                             actions.push(DeckAction::Load(1, PathBuf::from(&track.path)));
                         }
                     });
@@ -1163,7 +1180,7 @@ impl SeamlessApp {
             for track in members {
                 ui.horizontal(|ui| {
                     ui.label(track_label(&track));
-                    if ui.small_button("Retirer").clicked() {
+                    if theme::button_small(ui, "Retirer").clicked() {
                         let result = self
                             .library
                             .as_mut()
@@ -1337,7 +1354,7 @@ impl SeamlessApp {
                         }
                     }
                     if let Some(error) = &self.library_rules_error {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                 } else {
                     ui.horizontal(|ui| {
@@ -1366,7 +1383,7 @@ impl SeamlessApp {
                     ui.horizontal(|ui| {
                         ui.label(track_label(&track));
                         if playlist.kind == PlaylistKind::Manual
-                            && ui.small_button("Retirer").clicked()
+                            && theme::button_small(ui, "Retirer").clicked()
                         {
                             let result = self.library.as_mut().map(|library| {
                                 library.remove_track_from_playlist(playlist_id, track.id)
@@ -1421,7 +1438,7 @@ impl SeamlessApp {
         });
 
         if let Some(error) = &self.library_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.label(&self.library_status);
         ui.label(
@@ -1432,60 +1449,126 @@ impl SeamlessApp {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, start_requested: &mut bool) {
-        ui.horizontal(|ui| {
-            ui.heading(egui::RichText::new("SEAMLESS").strong());
-            ui.label("Phase 4");
-            ui.separator();
+        let dark = ui.visuals().dark_mode;
+        let rail = egui::Frame::new()
+            .fill(if dark {
+                theme::SURFACE
+            } else {
+                ui.visuals().faint_bg_color
+            })
+            .stroke(egui::Stroke::new(1.0, theme::line_color(ui)))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        rail.show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    egui::RichText::new("SEAMLESS")
+                        .strong()
+                        .size(21.0)
+                        .extra_letter_spacing(2.5)
+                        .color(theme::text_color(ui)),
+                );
+                egui::Frame::new()
+                    .fill(theme::AMBRE_SIGNAL)
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(6, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("V2")
+                                .strong()
+                                .size(11.0)
+                                .color(theme::ENCRE),
+                        );
+                    });
+                ui.label(
+                    egui::RichText::new("Phase 4")
+                        .small()
+                        .color(theme::muted_color(ui)),
+                );
+                ui.add_space(4.0);
+                let output_active = self.output.is_some();
+                let output_value = if output_active {
+                    format!("{} Hz", self.sample_rate)
+                } else {
+                    "hors ligne".to_string()
+                };
+                theme::status_pill(
+                    ui,
+                    "Sortie",
+                    &output_value,
+                    if output_active {
+                        theme::CYAN_CUE
+                    } else {
+                        theme::ALERTE
+                    },
+                );
+                theme::status_pill(ui, "Backend", self.backend.as_str(), theme::TEXTE_FAIBLE);
+                theme::status_pill(
+                    ui,
+                    "FPS",
+                    &format!("{:.0}", self.fps),
+                    theme::fps_color(self.fps),
+                );
+                let xruns = self.engine.xruns();
+                theme::status_pill(ui, "Xruns", &xruns.to_string(), theme::xrun_color(xruns));
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Backend").small().weak());
+                let mut backends = vec![BackendKind::Default];
+                backends.extend(backend::available_backends());
+                let previous = self.backend;
+                egui::ComboBox::from_id_salt("backend")
+                    .selected_text(self.backend.as_str())
+                    .show_ui(ui, |ui| {
+                        for kind in backends {
+                            ui.selectable_value(&mut self.backend, kind, kind.as_str());
+                        }
+                    });
+                if previous != self.backend {
+                    self.refresh_devices();
+                }
 
-            let mut backends = vec![BackendKind::Default];
-            backends.extend(backend::available_backends());
-            let previous = self.backend;
-            egui::ComboBox::from_id_salt("backend")
-                .selected_text(self.backend.as_str())
-                .show_ui(ui, |ui| {
-                    for kind in backends {
-                        ui.selectable_value(&mut self.backend, kind, kind.as_str());
-                    }
-                });
-            if previous != self.backend {
-                self.refresh_devices();
-            }
+                ui.label(egui::RichText::new("Master").small().weak());
+                let devices = self.devices.clone();
+                egui::ComboBox::from_id_salt("master-device")
+                    .selected_text(
+                        self.master_device
+                            .clone()
+                            .unwrap_or_else(|| "master défaut".to_string()),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.master_device, None, "master défaut");
+                        for device in &devices {
+                            ui.selectable_value(
+                                &mut self.master_device,
+                                Some(device.clone()),
+                                device,
+                            );
+                        }
+                    });
+                ui.label(egui::RichText::new("Cue").small().weak());
+                egui::ComboBox::from_id_salt("cue-device")
+                    .selected_text(
+                        self.cue_device
+                            .clone()
+                            .unwrap_or_else(|| "sans cue".to_string()),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cue_device, None, "sans cue");
+                        for device in &devices {
+                            ui.selectable_value(&mut self.cue_device, Some(device.clone()), device);
+                        }
+                    });
 
-            let devices = self.devices.clone();
-            egui::ComboBox::from_id_salt("master-device")
-                .selected_text(
-                    self.master_device
-                        .clone()
-                        .unwrap_or_else(|| "master défaut".to_string()),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.master_device, None, "master défaut");
-                    for device in &devices {
-                        ui.selectable_value(&mut self.master_device, Some(device.clone()), device);
-                    }
-                });
-            egui::ComboBox::from_id_salt("cue-device")
-                .selected_text(
-                    self.cue_device
-                        .clone()
-                        .unwrap_or_else(|| "sans cue".to_string()),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.cue_device, None, "sans cue");
-                    for device in &devices {
-                        ui.selectable_value(&mut self.cue_device, Some(device.clone()), device);
-                    }
-                });
-
-            if ui.button("Démarrer la sortie").clicked() {
-                *start_requested = true;
-            }
-            ui.separator();
-            ui.selectable_value(&mut self.view_mode, ViewMode::Starter, "Starter 2");
-            ui.selectable_value(&mut self.view_mode, ViewMode::Pro, "Pro 4");
-            ui.separator();
-            ui.label(format!("{:.0} FPS", self.fps));
-            ui.label(format!("xruns {}", self.engine.xruns()));
+                if theme::button_primary(ui, "Démarrer la sortie", theme::AMBRE_SIGNAL).clicked() {
+                    *start_requested = true;
+                }
+                ui.separator();
+                ui.selectable_value(&mut self.view_mode, ViewMode::Starter, "Starter 2");
+                ui.selectable_value(&mut self.view_mode, ViewMode::Pro, "Pro 4");
+            });
         });
     }
 
@@ -1498,15 +1581,70 @@ impl SeamlessApp {
         actions: &mut Vec<DeckAction>,
         sample_rate: u32,
     ) {
-        ui.heading(format!("Deck {}", deck_name(index)));
+        let accent = theme::deck_color(index);
+        let response = theme::card_frame(ui, accent).show(ui, |ui| {
+            Self::deck_content(ui, index, deck, load_path, engine, actions, sample_rate);
+        });
+        theme::signal_strip(ui, response.response.rect, accent);
+    }
+
+    fn deck_content(
+        ui: &mut egui::Ui,
+        index: usize,
+        deck: &mut DeckUi,
+        load_path: &mut String,
+        engine: &EngineHandle,
+        actions: &mut Vec<DeckAction>,
+        sample_rate: u32,
+    ) {
+        let accent = theme::deck_color(index);
+        let playing = engine.deck_playing(index);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("DECK {}", deck_name(index)))
+                    .strong()
+                    .size(18.0)
+                    .extra_letter_spacing(1.5)
+                    .color(accent),
+            );
+            theme::transport_light(ui, playing, accent);
+            ui.label(
+                egui::RichText::new(if playing { "LECTURE" } else { "ARRÊT" })
+                    .monospace()
+                    .size(11.5)
+                    .color(if playing {
+                        accent
+                    } else {
+                        theme::muted_color(ui)
+                    }),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let bpm_text = deck
+                    .effective_bpm()
+                    .map(|bpm| format!("{bpm:.2} BPM"))
+                    .unwrap_or_else(|| "BPM --".to_string());
+                ui.label(
+                    egui::RichText::new(bpm_text)
+                        .monospace()
+                        .strong()
+                        .size(15.0)
+                        .color(theme::text_color(ui)),
+                );
+            });
+        });
         ui.horizontal(|ui| {
             ui.text_edit_singleline(load_path);
-            if ui.button("Charger").clicked() && !load_path.trim().is_empty() {
+            if theme::button_secondary(ui, "Charger").clicked() && !load_path.trim().is_empty() {
                 actions.push(DeckAction::Load(index, PathBuf::from(load_path.trim())));
             }
         });
         if let Some(path) = &deck.path {
-            ui.label(egui::RichText::new(path.display().to_string()).small());
+            ui.label(
+                egui::RichText::new(path.display().to_string())
+                    .monospace()
+                    .size(11.5)
+                    .color(theme::muted_color(ui)),
+            );
         }
 
         if let Some(analysis) = &deck.analysis {
@@ -1516,31 +1654,39 @@ impl SeamlessApp {
             } else {
                 0.0
             };
-            if let Some(position) = waveform::draw(ui, &analysis.waveform, playhead) {
+            if let Some(position) = waveform::draw(ui, &analysis.waveform, playhead, accent) {
                 actions.push(DeckAction::Seek(
                     index,
                     position as f64 * analysis.duration_seconds,
                 ));
             }
-            ui.horizontal(|ui| {
-                let bpm = analysis
-                    .bpm
-                    .map(|bpm| format!("{bpm:.2} BPM"))
-                    .unwrap_or_else(|| "BPM --".to_string());
+            ui.horizontal_wrapped(|ui| {
                 let key = analysis
                     .key
                     .map(|key| format!("{} {}", key.name(), key.camelot()))
                     .unwrap_or_else(|| "Tonalité --".to_string());
-                ui.label(bpm);
-                ui.label(key);
-                ui.label(format!("Énergie {}", analysis.energy));
-                ui.label(format!("{:.1} s", analysis.duration_seconds));
+                ui.label(
+                    egui::RichText::new(key)
+                        .monospace()
+                        .color(theme::muted_color(ui)),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Énergie {}", analysis.energy))
+                        .monospace()
+                        .color(theme::muted_color(ui)),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{:.1} s", analysis.duration_seconds))
+                        .monospace()
+                        .color(theme::muted_color(ui)),
+                );
             });
         } else {
             ui.label("Aucune analyse disponible");
         }
 
         if deck.beatgrid.is_some() {
+            theme::section_label(ui, "Beatgrid");
             let current_seconds = deck.control.position_frames() as f64 / sample_rate.max(1) as f64;
             let DeckUi {
                 beatgrid,
@@ -1548,8 +1694,7 @@ impl SeamlessApp {
                 ..
             } = deck;
             if let Some(grid) = beatgrid.as_mut() {
-                ui.horizontal(|ui| {
-                    ui.label("Beatgrid");
+                ui.horizontal_wrapped(|ui| {
                     let mut first = grid.first_beat_seconds();
                     if ui
                         .add(
@@ -1618,16 +1763,16 @@ impl SeamlessApp {
         }
 
         ui.horizontal(|ui| {
-            if ui.button("Play").clicked() {
+            if theme::button_primary(ui, "Play", accent).clicked() {
                 actions.push(DeckAction::Play(index));
             }
-            if ui.button("Pause").clicked() {
+            if theme::button_secondary(ui, "Pause").clicked() {
                 actions.push(DeckAction::Pause(index));
             }
-            if ui.button("Stop").clicked() {
+            if theme::button_secondary(ui, "Stop").clicked() {
                 actions.push(DeckAction::Stop(index));
             }
-            if ui.button("Cue").clicked() {
+            if theme::button_secondary(ui, "Cue").clicked() {
                 actions.push(DeckAction::Cue(index));
             }
         });
@@ -1670,8 +1815,8 @@ impl SeamlessApp {
         });
 
         let current_seconds = deck.control.position_frames() as f64 / sample_rate.max(1) as f64;
-        ui.horizontal(|ui| {
-            ui.label("Hot cues");
+        theme::section_label(ui, "Hot cues");
+        ui.horizontal_wrapped(|ui| {
             let cue_colors = [
                 egui::Color32::from_rgb(92, 52, 120),
                 egui::Color32::from_rgb(35, 95, 130),
@@ -1742,7 +1887,7 @@ impl SeamlessApp {
             let duration = analysis.duration_seconds;
             let bpm = deck.effective_bpm();
             if duration > 0.0 {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Beat Jump");
                     egui::ComboBox::from_id_salt(("beat-jump", index))
                         .selected_text(format!("{} temps", deck.beat_jump_beats))
@@ -1781,7 +1926,7 @@ impl SeamlessApp {
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Loop");
                 if ui.button("In").clicked() {
                     deck.loop_in = Some(current_seconds);
@@ -1847,7 +1992,7 @@ impl SeamlessApp {
                     ui.label(format!("{start:.2}–{end:.2} s"));
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Loop Roll");
                 egui::ComboBox::from_id_salt(("roll-beats", index))
                     .selected_text(loop_beats_label(deck.loop_roll_beats))
@@ -1893,13 +2038,13 @@ impl SeamlessApp {
                     }
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Slicer");
                 let mut any_down = false;
                 for slice in 0..SLICER_SLICES {
                     let response = ui.add(
                         egui::Button::new(format!("{}", slice + 1))
-                            .min_size(egui::vec2(28.0, 22.0)),
+                            .min_size(egui::vec2(30.0, 24.0)),
                     );
                     if response.is_pointer_button_down_on() {
                         any_down = true;
@@ -1941,6 +2086,7 @@ impl SeamlessApp {
             });
         }
 
+        theme::section_label(ui, "Tempo & lecture");
         if ui
             .add(egui::Slider::new(&mut deck.pitch, -12.0..=12.0).text("Pitch (demi-tons)"))
             .changed()
@@ -1975,11 +2121,17 @@ impl SeamlessApp {
         if input_latency > 0 || output_latency > 0 {
             let total_frames = input_latency.saturating_add(output_latency);
             let total_ms = total_frames as f32 * 1_000.0 / sample_rate.max(1) as f32;
-            ui.label(format!(
-                "Latence stretch ~{total_ms:.1} ms (entrée {input_latency} éch., sortie {output_latency} éch.)"
-            ));
+            ui.label(
+                egui::RichText::new(format!(
+                    "Latence stretch ~{total_ms:.1} ms (entrée {input_latency} éch., sortie {output_latency} éch.)"
+                ))
+                .monospace()
+                .size(11.5)
+                .color(theme::muted_color(ui)),
+            );
         }
 
+        theme::section_label(ui, "EQ & filtre");
         let bands = [EqBand::Low, EqBand::Mid, EqBand::High];
         for (band_index, band) in bands.into_iter().enumerate() {
             if ui
@@ -2004,10 +2156,9 @@ impl SeamlessApp {
         {
             engine.set_filter_resonance(index, deck.resonance);
         }
-        ui.separator();
-        ui.label("Effets du deck");
+        theme::section_label(ui, "Effets du deck");
         for slot in 0..3 {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let previous = deck.effect_kind[slot];
                 egui::ComboBox::from_id_salt(("deck-effect-kind", index, slot))
                     .selected_text(deck.effect_kind[slot].label())
@@ -2035,161 +2186,220 @@ impl SeamlessApp {
             });
         }
         if let Some(error) = &deck.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
     }
 
     fn mixer_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let mut crossfader = self.engine.crossfader();
-            if ui
-                .add(egui::Slider::new(&mut crossfader, 0.0..=1.0).text("Crossfader"))
-                .changed()
-            {
-                self.engine.set_crossfader(crossfader);
-            }
-            let mut curve = self.engine.curve();
-            egui::ComboBox::from_id_salt("curve")
-                .selected_text(curve.as_str())
-                .show_ui(ui, |ui| {
-                    for option in [
-                        CrossfaderCurve::Smooth,
-                        CrossfaderCurve::Scratch,
-                        CrossfaderCurve::Dip,
-                    ] {
-                        ui.selectable_value(&mut curve, option, option.as_str());
-                    }
-                });
-            if curve != self.engine.curve() {
-                self.engine.set_curve(curve);
-            }
-            let previous_master = self.sync_master;
-            egui::ComboBox::from_id_salt("sync-master")
-                .selected_text(match self.sync_master {
-                    1 => "Master A",
-                    2 => "Master B",
-                    _ => "Master auto",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.sync_master, 0, "Master auto");
-                    ui.selectable_value(&mut self.sync_master, 1, "Master A");
-                    ui.selectable_value(&mut self.sync_master, 2, "Master B");
-                });
-            if self.sync_master != previous_master {
-                for controller in &mut self.sync_controllers {
-                    controller.reset();
-                }
-                for deck in &mut self.decks {
-                    deck.control.set_sync_correction(0.0);
-                }
-                self.sync_last = Instant::now();
-                if let Err(error) = self
-                    .engine
-                    .set_sync([self.decks[0].sync, self.decks[1].sync], self.sync_master)
-                {
-                    self.status = format!("Sync : {error}");
-                }
-            }
-            if let Some((master, follower)) = self.engine.sync_pair() {
-                ui.label(format!(
-                    "Sync : {} maître → {} suiveur",
-                    deck_name(master),
-                    deck_name(follower)
-                ));
-            } else {
-                ui.label("Sync : inactif");
-            }
-            let mut thru = self.engine.thru();
-            if ui.checkbox(&mut thru, "Thru").changed() {
-                self.engine.set_thru(thru);
-            }
-            let mut master = self.engine.master_volume();
-            if ui
-                .add(egui::Slider::new(&mut master, 0.0..=1.0).text("Master"))
-                .changed()
-            {
-                self.engine.set_master_volume(master);
-            }
-            let mut cue_deck = self.engine.cue_deck();
-            egui::ComboBox::from_id_salt("cue-deck")
-                .selected_text(format!("Cue {}", deck_name(cue_deck)))
-                .show_ui(ui, |ui| {
-                    for deck in 0..DECK_COUNT {
-                        ui.selectable_value(
-                            &mut cue_deck,
-                            deck,
-                            format!("Cue {}", deck_name(deck)),
-                        );
-                    }
-                });
-            if cue_deck != self.engine.cue_deck() {
-                self.engine.set_cue_deck(cue_deck);
-            }
-            for deck in 0..DECK_COUNT {
-                let mut volume = self.engine.deck_volume(deck);
+        theme::card_frame(ui, theme::CYAN_CUE).show(ui, |ui| {
+            theme::section_label(ui, "Mixeur");
+            let meters = self.engine.meters();
+            theme::vu_meter(
+                ui,
+                "Master",
+                meters.master_rms,
+                meters.master_peak,
+                theme::AMBRE_SIGNAL,
+            );
+            theme::vu_meter(ui, "Cue", meters.cue_rms, meters.cue_peak, theme::CYAN_CUE);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let mut crossfader = self.engine.crossfader();
                 if ui
-                    .add(
-                        egui::Slider::new(&mut volume, 0.0..=2.0)
-                            .text(format!("Vol {}", deck_name(deck))),
-                    )
+                    .add(egui::Slider::new(&mut crossfader, 0.0..=1.0).text("Crossfader"))
                     .changed()
                 {
-                    self.engine.set_deck_volume(deck, volume);
+                    self.engine.set_crossfader(crossfader);
                 }
-            }
-        });
-        let meters = self.engine.meters();
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Effets master");
-            for slot in 0..3 {
-                let (mut kind, mut amount, mut mix) = self.engine.master_effect(slot);
-                let mut changed = false;
-                egui::ComboBox::from_id_salt(("master-effect-kind", slot))
-                    .selected_text(kind.label())
+                let mut curve = self.engine.curve();
+                egui::ComboBox::from_id_salt("curve")
+                    .selected_text(curve.as_str())
                     .show_ui(ui, |ui| {
-                        for option in EffectKind::ALL {
-                            if ui
-                                .selectable_value(&mut kind, option, option.label())
-                                .changed()
-                            {
-                                changed = true;
-                            }
+                        for option in [
+                            CrossfaderCurve::Smooth,
+                            CrossfaderCurve::Scratch,
+                            CrossfaderCurve::Dip,
+                        ] {
+                            ui.selectable_value(&mut curve, option, option.as_str());
                         }
                     });
-                changed |= ui
-                    .add(egui::Slider::new(&mut amount, 0.0..=1.0).text("Qté"))
-                    .changed();
-                changed |= ui
-                    .add(egui::Slider::new(&mut mix, 0.0..=1.0).text("Mix"))
-                    .changed();
-                if changed {
-                    self.engine.set_master_effect(slot, kind, amount, mix);
+                if curve != self.engine.curve() {
+                    self.engine.set_curve(curve);
                 }
+                let previous_master = self.sync_master;
+                egui::ComboBox::from_id_salt("sync-master")
+                    .selected_text(match self.sync_master {
+                        1 => "Master A",
+                        2 => "Master B",
+                        _ => "Master auto",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.sync_master, 0, "Master auto");
+                        ui.selectable_value(&mut self.sync_master, 1, "Master A");
+                        ui.selectable_value(&mut self.sync_master, 2, "Master B");
+                    });
+                if self.sync_master != previous_master {
+                    for controller in &mut self.sync_controllers {
+                        controller.reset();
+                    }
+                    for deck in &mut self.decks {
+                        deck.control.set_sync_correction(0.0);
+                    }
+                    self.sync_last = Instant::now();
+                    if let Err(error) = self
+                        .engine
+                        .set_sync([self.decks[0].sync, self.decks[1].sync], self.sync_master)
+                    {
+                        self.status = format!("Sync : {error}");
+                    }
+                }
+                if let Some((master, follower)) = self.engine.sync_pair() {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Sync : {} maître → {} suiveur",
+                            deck_name(master),
+                            deck_name(follower)
+                        ))
+                        .monospace()
+                        .size(11.5)
+                        .color(theme::text_color(ui)),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("Sync : inactif")
+                            .monospace()
+                            .size(11.5)
+                            .color(theme::muted_color(ui)),
+                    );
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let mut thru = self.engine.thru();
+                if ui.checkbox(&mut thru, "Thru").changed() {
+                    self.engine.set_thru(thru);
+                }
+                let mut master = self.engine.master_volume();
+                if ui
+                    .add(egui::Slider::new(&mut master, 0.0..=1.0).text("Master"))
+                    .changed()
+                {
+                    self.engine.set_master_volume(master);
+                }
+                let mut cue_deck = self.engine.cue_deck();
+                egui::ComboBox::from_id_salt("cue-deck")
+                    .selected_text(format!("Cue {}", deck_name(cue_deck)))
+                    .show_ui(ui, |ui| {
+                        for deck in 0..DECK_COUNT {
+                            ui.selectable_value(
+                                &mut cue_deck,
+                                deck,
+                                format!("Cue {}", deck_name(deck)),
+                            );
+                        }
+                    });
+                if cue_deck != self.engine.cue_deck() {
+                    self.engine.set_cue_deck(cue_deck);
+                }
+                for deck in 0..DECK_COUNT {
+                    let mut volume = self.engine.deck_volume(deck);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut volume, 0.0..=2.0)
+                                .text(format!("Vol {}", deck_name(deck))),
+                        )
+                        .changed()
+                    {
+                        self.engine.set_deck_volume(deck, volume);
+                    }
+                }
+            });
+            theme::section_label(ui, "Effets master");
+            for slot in 0..3 {
+                ui.horizontal_wrapped(|ui| {
+                    let (mut kind, mut amount, mut mix) = self.engine.master_effect(slot);
+                    let mut changed = false;
+                    egui::ComboBox::from_id_salt(("master-effect-kind", slot))
+                        .selected_text(kind.label())
+                        .show_ui(ui, |ui| {
+                            for option in EffectKind::ALL {
+                                if ui
+                                    .selectable_value(&mut kind, option, option.label())
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                    changed |= ui
+                        .add(egui::Slider::new(&mut amount, 0.0..=1.0).text("Qté"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut mix, 0.0..=1.0).text("Mix"))
+                        .changed();
+                    if changed {
+                        self.engine.set_master_effect(slot, kind, amount, mix);
+                    }
+                });
             }
-        });
-        ui.horizontal(|ui| {
-            ui.label(format!(
-                "Master peak {:.0}% · RMS {:.0}%",
-                meters.master_peak * 100.0,
-                meters.master_rms * 100.0
-            ));
-            ui.label(format!(
-                "Cue peak {:.0}% · RMS {:.0}%",
-                meters.cue_peak * 100.0,
-                meters.cue_rms * 100.0
-            ));
-            ui.label(format!("Limiteur {:.2}", meters.limiter_gain));
-            ui.label(format!(
-                "Deck underruns {} / {}",
-                self.engine.deck_underruns(0),
-                self.engine.deck_underruns(1)
-            ));
-            ui.label(format!(
-                "Cue overflow {} / underrun {}",
-                self.engine.cue_overflows(),
-                self.engine.cue_underruns()
-            ));
-            ui.label(format!("Erreurs device {}", self.engine.device_errors()));
+            ui.add_space(2.0);
+            let muted = theme::muted_color(ui);
+            ui.horizontal_wrapped(|ui| {
+                let metric = |ui: &mut egui::Ui, text: String, color: egui::Color32| {
+                    ui.label(
+                        egui::RichText::new(text)
+                            .monospace()
+                            .size(11.5)
+                            .color(color),
+                    );
+                };
+                metric(
+                    ui,
+                    format!(
+                        "Master peak {:.0}% · RMS {:.0}%",
+                        meters.master_peak * 100.0,
+                        meters.master_rms * 100.0
+                    ),
+                    muted,
+                );
+                metric(
+                    ui,
+                    format!(
+                        "Cue peak {:.0}% · RMS {:.0}%",
+                        meters.cue_peak * 100.0,
+                        meters.cue_rms * 100.0
+                    ),
+                    muted,
+                );
+                metric(ui, format!("Limiteur {:.2}", meters.limiter_gain), muted);
+                metric(
+                    ui,
+                    format!(
+                        "Deck underruns {} / {}",
+                        self.engine.deck_underruns(0),
+                        self.engine.deck_underruns(1)
+                    ),
+                    muted,
+                );
+                metric(
+                    ui,
+                    format!(
+                        "Cue overflow {} / underrun {}",
+                        self.engine.cue_overflows(),
+                        self.engine.cue_underruns()
+                    ),
+                    muted,
+                );
+                let device_errors = self.engine.device_errors();
+                metric(
+                    ui,
+                    format!("Erreurs device {device_errors}"),
+                    if device_errors == 0 {
+                        muted
+                    } else {
+                        theme::xrun_color(device_errors)
+                    },
+                );
+            });
         });
     }
 
@@ -2643,89 +2853,52 @@ impl SeamlessApp {
             .weak(),
         );
     }
-}
 
-impl eframe::App for SeamlessApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.ctx().request_repaint();
-        self.engine.drain_retired();
-        self.update_analysis();
-        self.apply_tempo_sync();
-        let sample_rate = self.sample_rate;
-        for deck in &mut self.decks {
-            deck.advance_slip(sample_rate);
-        }
-        let mut start_requested = false;
-        let mut actions = Vec::new();
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.top_bar(ui, &mut start_requested);
-            ui.separator();
+    fn deck_row(
+        ui: &mut egui::Ui,
+        indexes: [usize; 2],
+        decks: &mut [DeckUi; DECK_COUNT],
+        load_paths: &mut [String; DECK_COUNT],
+        engine: &EngineHandle,
+        actions: &mut Vec<DeckAction>,
+        sample_rate: u32,
+    ) {
+        if ui.available_width() >= 900.0 {
             ui.columns(2, |columns| {
-                {
-                    let deck = &mut self.decks[0];
-                    let load_path = &mut self.load_paths[0];
+                for (column, index) in columns.iter_mut().zip(indexes) {
                     Self::deck_panel(
-                        &mut columns[0],
-                        0,
-                        deck,
-                        load_path,
-                        &self.engine,
-                        &mut actions,
-                        self.sample_rate,
-                    );
-                }
-                {
-                    let deck = &mut self.decks[1];
-                    let load_path = &mut self.load_paths[1];
-                    Self::deck_panel(
-                        &mut columns[1],
-                        1,
-                        deck,
-                        load_path,
-                        &self.engine,
-                        &mut actions,
-                        self.sample_rate,
+                        column,
+                        index,
+                        &mut decks[index],
+                        &mut load_paths[index],
+                        engine,
+                        actions,
+                        sample_rate,
                     );
                 }
             });
-            if self.view_mode == ViewMode::Pro {
-                ui.separator();
-                ui.columns(2, |columns| {
-                    {
-                        let deck = &mut self.decks[2];
-                        let load_path = &mut self.load_paths[2];
-                        Self::deck_panel(
-                            &mut columns[0],
-                            2,
-                            deck,
-                            load_path,
-                            &self.engine,
-                            &mut actions,
-                            self.sample_rate,
-                        );
-                    }
-                    {
-                        let deck = &mut self.decks[3];
-                        let load_path = &mut self.load_paths[3];
-                        Self::deck_panel(
-                            &mut columns[1],
-                            3,
-                            deck,
-                            load_path,
-                            &self.engine,
-                            &mut actions,
-                            self.sample_rate,
-                        );
-                    }
-                });
+        } else {
+            for index in indexes {
+                Self::deck_panel(
+                    ui,
+                    index,
+                    &mut decks[index],
+                    &mut load_paths[index],
+                    engine,
+                    actions,
+                    sample_rate,
+                );
+                ui.add_space(8.0);
             }
-            ui.separator();
-            self.mixer_bar(ui);
-            ui.separator();
+        }
+    }
+
+    fn racks(&mut self, ui: &mut egui::Ui, actions: &mut Vec<DeckAction>) {
+        theme::card_frame(ui, theme::GRILLE).show(ui, |ui| {
+            theme::section_label(ui, "Racks");
             egui::CollapsingHeader::new("Sampler")
                 .default_open(false)
-                .show(ui, |ui| self.sampler_panel(ui, &mut actions));
+                .show(ui, |ui| self.sampler_panel(ui, actions));
             egui::CollapsingHeader::new("Stems")
                 .default_open(false)
                 .show(ui, |ui| self.stems_panel(ui));
@@ -2746,12 +2919,167 @@ impl eframe::App for SeamlessApp {
                         }
                     });
             }
-            ui.separator();
+            egui::CollapsingHeader::new("Diagnostics")
+                .default_open(false)
+                .show(ui, |ui| self.diagnostics_panel(ui));
             egui::CollapsingHeader::new("Bibliothèque")
                 .default_open(false)
-                .show(ui, |ui| self.library_panel(ui, &mut actions));
-            ui.separator();
-            ui.label(&self.status);
+                .show(ui, |ui| self.library_panel(ui, actions));
+        });
+    }
+
+    fn diagnostics_panel(&mut self, ui: &mut egui::Ui) {
+        let snapshot = AudioSnapshot::capture(&self.engine);
+        self.diagnostics.observe(snapshot);
+        let health = snapshot.error_total();
+        let label_color = theme::muted_color(ui);
+        let value_color = theme::text_color(ui);
+        ui.horizontal_wrapped(|ui| {
+            let health_color = if health == 0 {
+                theme::CYAN_CUE
+            } else {
+                theme::xrun_color(health)
+            };
+            theme::status_pill(ui, "Santé", &format!("{health} erreur(s)"), health_color);
+            theme::status_pill(
+                ui,
+                "Xruns",
+                &snapshot.xruns.to_string(),
+                theme::xrun_color(snapshot.xruns),
+            );
+            let playing = snapshot.playing_decks();
+            theme::status_pill(
+                ui,
+                "Platines",
+                &format!("{playing} en lecture"),
+                if playing > 0 {
+                    theme::AMBRE_SIGNAL
+                } else {
+                    theme::TEXTE_FAIBLE
+                },
+            );
+        });
+        ui.add_space(4.0);
+        egui::Grid::new("diagnostics-grid")
+            .num_columns(2)
+            .spacing([18.0, 4.0])
+            .show(ui, |ui| {
+                let mut row = |label: &str, value: String, color: egui::Color32| {
+                    ui.label(egui::RichText::new(label).color(label_color));
+                    ui.label(egui::RichText::new(value).monospace().color(color));
+                    ui.end_row();
+                };
+                let underruns = (0..DECK_COUNT)
+                    .map(|index| format!("{} {}", deck_name(index), snapshot.deck_underruns[index]))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                row("Underruns decks", underruns, value_color);
+                let cue_errors = snapshot
+                    .cue_overflows
+                    .saturating_add(snapshot.cue_underruns);
+                row(
+                    "Cue overflow / underrun",
+                    format!("{} / {}", snapshot.cue_overflows, snapshot.cue_underruns),
+                    if cue_errors == 0 {
+                        value_color
+                    } else {
+                        theme::xrun_color(cue_errors)
+                    },
+                );
+                row(
+                    "Erreurs device",
+                    snapshot.device_errors.to_string(),
+                    if snapshot.device_errors == 0 {
+                        value_color
+                    } else {
+                        theme::xrun_color(snapshot.device_errors)
+                    },
+                );
+                row(
+                    "Buffer",
+                    format!(
+                        "{} trames · {:.1} ms · {} Hz",
+                        snapshot.buffer_frames,
+                        snapshot.buffer_latency_ms(),
+                        snapshot.sample_rate
+                    ),
+                    value_color,
+                );
+                row(
+                    "Latence connue",
+                    format!(
+                        "{:.1} ms (limiteur {:.1} ms)",
+                        snapshot.known_latency_ms(),
+                        snapshot.limiter_latency_ms()
+                    ),
+                    value_color,
+                );
+                row(
+                    "Slots effets actifs",
+                    format!(
+                        "{} deck(s) · {} master",
+                        snapshot.deck_effect_slots_active, snapshot.master_effect_slots_active
+                    ),
+                    value_color,
+                );
+                row(
+                    "Prises master",
+                    format!(
+                        "{} active(s) / {} attachée(s)",
+                        snapshot.master_tap_active, snapshot.master_tap_attached
+                    ),
+                    value_color,
+                );
+                let sampler_suffix = if snapshot.sampler_recording {
+                    " · Loop Recorder en cours"
+                } else {
+                    ""
+                };
+                row(
+                    "Sampler",
+                    format!(
+                        "{} pad(s) actif(s){sampler_suffix}",
+                        snapshot.sampler_active_pads
+                    ),
+                    value_color,
+                );
+                row(
+                    "Journal",
+                    format!("{} événement(s)", self.diagnostics.len()),
+                    label_color,
+                );
+            });
+        if let Some(event) = self.diagnostics.events().last() {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Dernier événement : {} (+{}, total {})",
+                    counter_label(event.kind),
+                    event.delta,
+                    event.total
+                ))
+                .monospace()
+                .size(11.5)
+                .color(label_color),
+            );
+        }
+    }
+
+    fn footer(&self, ui: &mut egui::Ui) {
+        theme::card_frame(ui, theme::GRILLE).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new("STATUT")
+                        .strong()
+                        .size(11.0)
+                        .extra_letter_spacing(1.2)
+                        .color(theme::muted_color(ui)),
+                );
+                ui.label(
+                    egui::RichText::new(&self.status)
+                        .monospace()
+                        .color(theme::text_color(ui)),
+                );
+            });
             ui.label(
                 egui::RichText::new(
                     "Phase 5 : contrôleurs MIDI/HID abstraits et virtuels (DDJ-400 mémoire), mapping \
@@ -2774,6 +3102,59 @@ impl eframe::App for SeamlessApp {
                 .small()
                 .weak(),
             );
+        });
+    }
+}
+
+impl eframe::App for SeamlessApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.ctx().request_repaint();
+        self.engine.drain_retired();
+        self.update_analysis();
+        self.poll_library_import();
+        self.apply_tempo_sync();
+        let sample_rate = self.sample_rate;
+        for deck in &mut self.decks {
+            deck.advance_slip(sample_rate);
+        }
+        let mut start_requested = false;
+        let mut actions = Vec::new();
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.top_bar(ui, &mut start_requested);
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .id_salt("main-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Self::deck_row(
+                        ui,
+                        [0, 1],
+                        &mut self.decks,
+                        &mut self.load_paths,
+                        &self.engine,
+                        &mut actions,
+                        self.sample_rate,
+                    );
+                    if self.view_mode == ViewMode::Pro {
+                        ui.add_space(8.0);
+                        Self::deck_row(
+                            ui,
+                            [2, 3],
+                            &mut self.decks,
+                            &mut self.load_paths,
+                            &self.engine,
+                            &mut actions,
+                            self.sample_rate,
+                        );
+                    }
+                    ui.add_space(8.0);
+                    self.mixer_bar(ui);
+                    ui.add_space(8.0);
+                    self.racks(ui, &mut actions);
+                    ui.add_space(8.0);
+                    self.footer(ui);
+                });
         });
 
         self.apply_actions(actions);
@@ -2806,7 +3187,7 @@ impl eframe::App for SeamlessApp {
                     .unwrap_or(0);
                 self.load_deck(index, path.clone());
             }
-            self.import_library_paths(&paths);
+            self.start_library_import(paths);
         }
     }
 }
@@ -2846,19 +3227,6 @@ fn track_label(track: &Track) -> String {
     }
 }
 
-fn is_audio_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            [
-                "mp3", "flac", "wav", "wave", "aiff", "aif", "ogg", "oga", "m4a", "mp4", "opus",
-                "aac",
-            ]
-            .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-        })
-}
-
 fn track_field_label(field: TrackField) -> &'static str {
     match field {
         TrackField::Title => "Titre",
@@ -2877,6 +3245,19 @@ fn band_name(band: EqBand) -> &'static str {
         EqBand::Low => "Low",
         EqBand::Mid => "Mid",
         EqBand::High => "High",
+    }
+}
+
+fn counter_label(kind: CounterKind) -> String {
+    match kind {
+        CounterKind::Xrun => "xrun".to_string(),
+        CounterKind::DeckUnderrun(deck) => format!("underrun deck {}", deck_name(deck)),
+        CounterKind::CueOverflow => "cue overflow".to_string(),
+        CounterKind::CueUnderrun => "cue underrun".to_string(),
+        CounterKind::DeviceError => "erreur device".to_string(),
+        CounterKind::MasterTapOverflow(index) => {
+            format!("débordement prise master {}", index + 1)
+        }
     }
 }
 

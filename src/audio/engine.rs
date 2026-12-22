@@ -174,6 +174,8 @@ pub struct EngineShared {
     xruns: AtomicU64,
     deck_underruns: [AtomicU64; DECK_COUNT],
     deck_playing: [AtomicBool; DECK_COUNT],
+    buffer_frames: AtomicU32,
+    sampler_active_pads: AtomicU32,
     track_bpm: [AtomicU32; DECK_COUNT],
     sync_enabled: [AtomicBool; 2],
     sync_master: AtomicU8,
@@ -223,6 +225,8 @@ impl EngineShared {
             xruns: AtomicU64::new(0),
             deck_underruns: std::array::from_fn(|_| AtomicU64::new(0)),
             deck_playing: std::array::from_fn(|_| AtomicBool::new(false)),
+            buffer_frames: AtomicU32::new(0),
+            sampler_active_pads: AtomicU32::new(0),
             track_bpm: std::array::from_fn(|_| AtomicU32::new(0)),
             sync_enabled: [AtomicBool::new(false), AtomicBool::new(false)],
             sync_master: AtomicU8::new(0),
@@ -265,6 +269,16 @@ impl EngineShared {
     /// Indique si une platine est en lecture.
     pub fn deck_playing(&self, deck: usize) -> bool {
         self.deck_playing[deck.min(DECK_COUNT - 1)].load(Ordering::Relaxed)
+    }
+
+    /// Taille du dernier bloc rendu, en trames.
+    pub fn buffer_frames(&self) -> u32 {
+        self.buffer_frames.load(Ordering::Relaxed)
+    }
+
+    /// Nombre de pads sampler actifs à la fin du dernier bloc rendu.
+    pub fn sampler_active_pads(&self) -> usize {
+        self.sampler_active_pads.load(Ordering::Relaxed) as usize
     }
 
     /// Tempo analysé connu pour une platine.
@@ -335,12 +349,23 @@ pub struct EngineHandle {
     retired_samples: Consumer<Arc<SamplerSample>>,
     retired_taps: Consumer<Producer<f32>>,
     sample_rate: u32,
+    limiter_latency_frames: u32,
 }
 
 impl EngineHandle {
     /// État partagé pour les lectures et écritures atomiques.
     pub fn shared(&self) -> &Arc<EngineShared> {
         &self.shared
+    }
+
+    /// Taux d'échantillonnage du moteur.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Latence de look-ahead du limiteur master, en trames.
+    pub fn limiter_latency_frames(&self) -> u32 {
+        self.limiter_latency_frames
     }
 
     /// Libère hors callback les sources retirées par le moteur.
@@ -838,6 +863,8 @@ impl Engine {
         let (retire_samples, retired_samples) = RingBuffer::new(RETIRE_CAPACITY);
         let (retire_taps, retired_taps) = RingBuffer::new(RETIRE_CAPACITY);
         let shared = Arc::new(EngineShared::new());
+        let limiter = Limiter::new(sample_rate);
+        let limiter_latency_frames = limiter.latency_frames() as u32;
         let engine = Self {
             shared: Arc::clone(&shared),
             commands: command_consumer,
@@ -854,7 +881,7 @@ impl Engine {
             sampler: Sampler::new(sample_rate),
             capture: None,
             beat_phase: 0.0,
-            limiter: Limiter::new(sample_rate),
+            limiter,
             cue_limiter: Limiter::new(sample_rate),
             master_meter: Meter::new(sample_rate),
             cue_meter: Meter::new(sample_rate),
@@ -871,6 +898,7 @@ impl Engine {
             retired_samples,
             retired_taps,
             sample_rate: sample_rate.round().max(1.0) as u32,
+            limiter_latency_frames,
         };
         (engine, handle)
     }
@@ -1070,6 +1098,9 @@ impl Engine {
         master.fill(0.0);
         cue.fill(0.0);
         let frames = (master.len() / 2).min(cue.len() / 2);
+        self.shared
+            .buffer_frames
+            .store(frames.min(u32::MAX as usize) as u32, Ordering::Relaxed);
         let crossfader = load_f32(&self.shared.crossfader);
         let curve =
             CrossfaderCurve::from_index(self.shared.crossfader_curve.load(Ordering::Relaxed));
@@ -1242,6 +1273,10 @@ impl Engine {
         self.shared
             .sampler_recording
             .store(self.capture.is_some(), Ordering::Relaxed);
+        self.shared.sampler_active_pads.store(
+            self.sampler.active_count().min(u32::MAX as usize) as u32,
+            Ordering::Relaxed,
+        );
         for deck in 0..DECK_COUNT {
             self.shared.deck_underruns[deck].store(self.decks[deck].underruns(), Ordering::Relaxed);
             self.shared.deck_playing[deck].store(

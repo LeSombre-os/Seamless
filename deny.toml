@@ -1,0 +1,62 @@
+# Configuration cargo-deny — Seamless V2
+# Vérifiée par .github/workflows/license.yml (EmbarkStudios/cargo-deny-action@v2,
+# cargo-deny 0.22.x). Référence : docs/licences.md.
+# Toute licence absente de [licenses].allow fait échouer la CI.
+
+[graph]
+# Toutes les features, comme Cargo.lock : cargo-deny lit les métadonnées sans
+# compiler (ni SDK ASIO ni bibliothèques système requises).
+all-features = true
+# Aucun filtre de cibles : toutes les dépendances spécifiques aux OS résolues
+# dans Cargo.lock sont analysées, comme dans l'audit docs/licences.md.
+
+[licenses]
+# Liste blanche alignée sur docs/licences.md (33 expressions de licence,
+# 464 paquets avec --all-features). Aucune licence GPL/AGPL/LGPL n'est accordée.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    # MPL-2.0 : copyleft faible au niveau fichier, limité aux 16 crates
+    # symphonia (décodage audio) ; compatible avec un projet MIT tant que
+    # leurs fichiers ne sont pas modifiés (voir ADR-004 et docs/licences.md).
+    "MPL-2.0",
+    # Polices embarquées par epaint_default_fonts (eframe) : les notices
+    # OFL-1.1 et Ubuntu-font-1.0 doivent accompagner toute distribution.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+# r-efi (MIT OR Apache-2.0 OR LGPL-2.1-or-later) et self_cell
+# (Apache-2.0 OR GPL-2.0-only) sont satisfaits par les branches MIT/Apache-2.0
+# ci-dessus : aucune exception GPL/LGPL n'est nécessaire ni accordée.
+
+[bans]
+# Plusieurs versions coexistent dans le graphe verrouillé (bindgen,
+# webpki-roots, windows-sys...) : signaler sans bloquer.
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+# Toutes les dépendances proviennent de crates.io (aucune source git).
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+# La base RustSec est récupérée sur le réseau à chaque exécution.
+db-urls = ["https://github.com/RustSec/advisory-db"]
+# Valeurs par défaut explicites : unmaintained/unsound ne bloquent que pour
+# les dépendances directes ; yanked avertit sans bloquer. Les vulnérabilités
+# bloquent sur tout le graphe.
+unmaintained = "workspace"
+unsound = "workspace"
+yanked = "warn"

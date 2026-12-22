@@ -4,11 +4,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use seamless::analysis::BeatGrid;
 use seamless::deck::{save_hot_cues, HotCueBank};
 use seamless::library::automix::{plan_automix, TransitionMode};
+use seamless::library::background::{BackgroundImporter, ImportUpdate};
 use seamless::library::id3::{write_id3v2, CoverArt, Id3Tag};
 use seamless::library::{Library, PlaylistKind, TrackField, TrackSort, SCHEMA_VERSION};
 
@@ -20,6 +21,42 @@ fn temp_database_path() -> PathBuf {
         "seamless-library-integration-{}-{nanos}.db",
         std::process::id()
     ))
+}
+
+fn temp_import_directory(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let directory = std::env::temp_dir().join(format!(
+        "seamless-library-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory).expect("dossier temporaire");
+    directory
+}
+
+fn collect_background_updates(importer: &BackgroundImporter) -> Vec<ImportUpdate> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut updates = Vec::new();
+    loop {
+        match importer.try_recv() {
+            Some(update) => {
+                let terminal =
+                    matches!(update, ImportUpdate::Finished(_) | ImportUpdate::Failed(_));
+                updates.push(update);
+                if terminal {
+                    return updates;
+                }
+            }
+            None => {
+                assert!(
+                    Instant::now() < deadline,
+                    "import en arrière-plan trop long"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
 }
 
 #[test]
@@ -489,6 +526,114 @@ fn legacy_tsv_import_persists_once_across_sqlite_reopens() {
             library.load_hot_cues(&track_a).expect("A inchangée"),
             reloaded_a
         );
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
+fn background_import_reports_ordered_progress_and_persists_tracks() {
+    let directory = temp_import_directory("background-progress");
+    let database = temp_database_path();
+    for index in 0..40 {
+        fs::write(
+            directory.join(format!("morceau-{index:02}.wav")),
+            format!("audio-arriere-plan-{index}"),
+        )
+        .expect("fichier audio");
+    }
+
+    let importer = BackgroundImporter::spawn(database.clone(), vec![directory.clone()]);
+    let updates = collect_background_updates(&importer);
+    let progress: Vec<_> = updates
+        .iter()
+        .filter_map(|update| match update {
+            ImportUpdate::Progress(progress) => Some(progress),
+            _ => None,
+        })
+        .collect();
+    assert!(!progress.is_empty(), "progression attendue");
+    assert_eq!(progress.first().expect("début").scanned, 0);
+    assert_eq!(progress.first().expect("début").total, 40);
+    assert!(progress
+        .windows(2)
+        .all(|pair| pair[0].scanned <= pair[1].scanned));
+    let last_progress = progress.last().expect("fin de progression");
+    assert_eq!(last_progress.scanned, 40);
+    assert_eq!(last_progress.imported, 40);
+    assert_eq!(last_progress.duplicates, 0);
+    assert_eq!(last_progress.failed, 0);
+
+    match updates.last().expect("message terminal") {
+        ImportUpdate::Finished(report) => {
+            assert_eq!(report.scanned, 40);
+            assert_eq!(report.imported, 40);
+            assert_eq!(report.duplicates, 0);
+            assert_eq!(report.failed, 0);
+            assert!(report.errors.is_empty());
+        }
+        other => panic!("import terminé attendu, reçu {other:?}"),
+    }
+
+    let library = Library::open(&database).expect("réouverture après import");
+    let tracks = library.list_tracks().expect("pistes persistées");
+    assert_eq!(tracks.len(), 40);
+
+    let _ = fs::remove_file(&database);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
+fn background_import_aggregates_valid_and_invalid_paths() {
+    let directory = temp_import_directory("background-mixed");
+    let database = temp_database_path();
+    fs::write(directory.join("valide.wav"), b"audio valide").expect("fichier audio");
+    let notes = directory.join("notes.txt");
+    fs::write(&notes, b"pas audio").expect("fichier texte");
+    let missing = directory.join("absent.mp3");
+
+    let importer = BackgroundImporter::spawn(
+        database.clone(),
+        vec![directory.clone(), missing.clone(), notes.clone()],
+    );
+    let updates = collect_background_updates(&importer);
+    match updates.last().expect("message terminal") {
+        ImportUpdate::Finished(report) => {
+            assert_eq!(report.scanned, 1);
+            assert_eq!(report.imported, 1);
+            assert_eq!(report.duplicates, 0);
+            assert_eq!(report.failed, 2);
+            assert_eq!(report.errors.len(), 2);
+            assert!(report
+                .errors
+                .iter()
+                .any(|error| error.contains("absent.mp3")));
+            assert!(report
+                .errors
+                .iter()
+                .any(|error| error.contains("notes.txt")));
+        }
+        other => panic!("import terminé attendu, reçu {other:?}"),
+    }
+
+    let library = Library::open(&database).expect("réouverture après import");
+    assert_eq!(library.list_tracks().expect("pistes").len(), 1);
+
+    let _ = fs::remove_file(&database);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
+fn background_import_reports_sqlite_open_failure() {
+    let directory = temp_import_directory("background-failure");
+    // Un dossier comme chemin de base force l'échec d'ouverture SQLite.
+    let importer = BackgroundImporter::spawn(directory.clone(), vec![directory.clone()]);
+    let updates = collect_background_updates(&importer);
+    match updates.last().expect("message terminal") {
+        ImportUpdate::Failed(error) => assert!(!error.is_empty()),
+        other => panic!("échec attendu, reçu {other:?}"),
     }
     let _ = fs::remove_dir_all(&directory);
 }

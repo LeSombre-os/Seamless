@@ -1,7 +1,9 @@
 //! Pipeline vidéo : conteneurs, transitions synchronisées, shaders CPU, FFT et sortie.
 
 use std::fs;
-use std::path::Path;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 
 use rustfft::num_complex::Complex;
@@ -96,6 +98,12 @@ pub enum VideoError {
     InvalidLut(String),
     /// Erreur d'entrée/sortie.
     Io(std::io::Error),
+    /// Binaire externe de décodage introuvable ou non exécutable.
+    DecoderNotFound(String),
+    /// Décodage vidéo impossible (fichier invalide ou outil en erreur).
+    DecodeFailed(String),
+    /// Paramètres de synchronisation audio/vidéo invalides.
+    InvalidSync(String),
 }
 
 impl std::fmt::Display for VideoError {
@@ -104,6 +112,15 @@ impl std::fmt::Display for VideoError {
             Self::DimensionMismatch => formatter.write_str("dimensions vidéo incompatibles"),
             Self::InvalidLut(message) => write!(formatter, "LUT invalide : {message}"),
             Self::Io(error) => write!(formatter, "E/S vidéo : {error}"),
+            Self::DecoderNotFound(message) => {
+                write!(formatter, "décodeur vidéo introuvable : {message}")
+            }
+            Self::DecodeFailed(message) => {
+                write!(formatter, "décodage vidéo impossible : {message}")
+            }
+            Self::InvalidSync(message) => {
+                write!(formatter, "synchronisation vidéo invalide : {message}")
+            }
         }
     }
 }
@@ -190,6 +207,343 @@ impl VideoFrame {
         for pixel in self.rgba.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&color);
         }
+    }
+}
+
+/// Décodeur vidéo abstrait produisant des images RGBA côté CPU.
+///
+/// Le rendu à l'écran reste assuré par l'UI `eframe`/Glow (OpenGL) : les images
+/// retournées ici sont des `VideoFrame` CPU destinées au pipeline ou à l'envoi en
+/// texture GPU par l'UI.
+pub trait VideoDecoder {
+    /// Dimensions des images produites (largeur, hauteur).
+    fn dimensions(&self) -> (usize, usize);
+
+    /// Décode l'image suivante, ou `None` en fin de flux ou après `close`.
+    fn next_frame(&mut self) -> Result<Option<VideoFrame>, VideoError>;
+
+    /// Arrête le décodage et libère les ressources, processus externe compris.
+    fn close(&mut self) {}
+}
+
+fn tool_from_env(env_var: &str, default: &str) -> PathBuf {
+    std::env::var_os(env_var)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(default))
+}
+
+fn sibling_ffprobe(ffmpeg: &Path) -> PathBuf {
+    match ffmpeg
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        Some(parent) => parent.join(if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        }),
+        None => PathBuf::from("ffprobe"),
+    }
+}
+
+/// Backend de décodage via les binaires externes `ffmpeg` et `ffprobe`.
+///
+/// Les binaires sont résolus depuis `SEAMLESS_FFMPEG` / `SEAMLESS_FFPROBE`, sinon
+/// depuis le `PATH` (`ffprobe` est cherché à côté de `SEAMLESS_FFMPEG` si seul
+/// `SEAMLESS_FFMPEG` est défini). Aucune bibliothèque FFmpeg n'est liée.
+pub struct FfmpegDecoder {
+    child: Option<Child>,
+    stdout: Option<ChildStdout>,
+    width: usize,
+    height: usize,
+}
+
+impl FfmpegDecoder {
+    /// Ouvre `path` avec les binaires externes résolus depuis l'environnement ou le `PATH`.
+    pub fn open(path: &Path) -> Result<Self, VideoError> {
+        let ffmpeg = tool_from_env("SEAMLESS_FFMPEG", "ffmpeg");
+        let ffprobe = match std::env::var_os("SEAMLESS_FFPROBE") {
+            Some(value) => PathBuf::from(value),
+            None if std::env::var_os("SEAMLESS_FFMPEG").is_some() => sibling_ffprobe(&ffmpeg),
+            None => PathBuf::from("ffprobe"),
+        };
+        Self::open_with_tools(path, &ffmpeg, &ffprobe)
+    }
+
+    /// Ouvre `path` avec des chemins explicites pour `ffmpeg` et `ffprobe`.
+    pub fn open_with_tools(path: &Path, ffmpeg: &Path, ffprobe: &Path) -> Result<Self, VideoError> {
+        let probe = Command::new(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=s=x:p=0",
+            ])
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| spawn_error(ffprobe, &error))?;
+        if !probe.status.success() {
+            return Err(VideoError::DecodeFailed(format!(
+                "ffprobe a échoué : {}",
+                String::from_utf8_lossy(&probe.stderr).trim()
+            )));
+        }
+        let stdout = String::from_utf8_lossy(&probe.stdout);
+        let line = stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .ok_or_else(|| VideoError::DecodeFailed("aucun flux vidéo détecté".to_string()))?;
+        let (width, height) = line
+            .split_once('x')
+            .and_then(|(width, height)| {
+                Some((
+                    width.trim().parse::<usize>().ok()?,
+                    height.trim().parse::<usize>().ok()?,
+                ))
+            })
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .ok_or_else(|| {
+                VideoError::DecodeFailed(format!("dimensions vidéo illisibles : {line}"))
+            })?;
+        let mut child = Command::new(ffmpeg)
+            .args(["-v", "error", "-nostdin", "-i"])
+            .arg(path)
+            .args(["-an", "-sn", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| spawn_error(ffmpeg, &error))?;
+        let stdout = child.stdout.take();
+        Ok(Self {
+            child: Some(child),
+            stdout,
+            width,
+            height,
+        })
+    }
+}
+
+fn spawn_error(tool: &Path, error: &std::io::Error) -> VideoError {
+    if error.kind() == ErrorKind::NotFound {
+        VideoError::DecoderNotFound(format!("{} introuvable ({error})", tool.display()))
+    } else {
+        VideoError::DecodeFailed(format!(
+            "lancement de {} impossible : {error}",
+            tool.display()
+        ))
+    }
+}
+
+impl VideoDecoder for FfmpegDecoder {
+    fn dimensions(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    fn next_frame(&mut self) -> Result<Option<VideoFrame>, VideoError> {
+        let Some(stdout) = self.stdout.as_mut() else {
+            return Ok(None);
+        };
+        let frame_bytes = self.width * self.height * 4;
+        let mut buffer = vec![0_u8; frame_bytes];
+        let mut filled = 0;
+        while filled < frame_bytes {
+            match stdout.read(&mut buffer[filled..]) {
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.close();
+                    return Err(VideoError::DecodeFailed(format!(
+                        "lecture de ffmpeg impossible : {error}"
+                    )));
+                }
+            }
+        }
+        if filled == 0 {
+            self.stdout = None;
+            if let Some(mut child) = self.child.take() {
+                let status = child.wait().map_err(VideoError::Io)?;
+                if !status.success() {
+                    return Err(VideoError::DecodeFailed(format!(
+                        "ffmpeg a terminé avec {status}"
+                    )));
+                }
+            }
+            return Ok(None);
+        }
+        if filled < frame_bytes {
+            self.close();
+            return Err(VideoError::DecodeFailed(format!(
+                "image tronquée ({filled}/{frame_bytes} octets)"
+            )));
+        }
+        VideoFrame::from_rgba(self.width, self.height, buffer).map(Some)
+    }
+
+    fn close(&mut self) {
+        self.stdout = None;
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for FfmpegDecoder {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Modèle de synchronisation horloge audio -> index d'image vidéo.
+///
+/// La vidéo est supposée à cadence constante (`fps`). `offset_seconds` est le
+/// décalage temporel de la vidéo par rapport à l'audio (positif : la vidéo est en
+/// retard). La correspondance est exacte à la frame près (tolérance ≤ 1 frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoSync {
+    fps: f64,
+    offset_seconds: f64,
+}
+
+impl VideoSync {
+    /// Crée une synchronisation à `fps` images par seconde avec `offset_seconds`.
+    pub fn new(fps: f64, offset_seconds: f64) -> Result<Self, VideoError> {
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err(VideoError::InvalidSync(format!("fps invalide : {fps}")));
+        }
+        if !offset_seconds.is_finite() {
+            return Err(VideoError::InvalidSync(format!(
+                "offset invalide : {offset_seconds}"
+            )));
+        }
+        Ok(Self {
+            fps,
+            offset_seconds,
+        })
+    }
+
+    /// Cadence en images par seconde.
+    pub fn fps(&self) -> f64 {
+        self.fps
+    }
+
+    /// Décalage temporel en secondes.
+    pub fn offset_seconds(&self) -> f64 {
+        self.offset_seconds
+    }
+
+    /// Index d'image vidéo (base 0) pour un temps audio en secondes.
+    pub fn frame_index_for_time(&self, audio_seconds: f64) -> u64 {
+        if !audio_seconds.is_finite() {
+            return 0;
+        }
+        let position = (audio_seconds - self.offset_seconds) * self.fps;
+        if position <= 0.0 {
+            0
+        } else {
+            (position + 1e-9).floor() as u64
+        }
+    }
+
+    /// Index d'image vidéo pour `audio_frames` trames audio au taux `sample_rate`.
+    pub fn frame_index_for_audio_frames(&self, audio_frames: u64, sample_rate: u32) -> u64 {
+        if sample_rate == 0 {
+            return 0;
+        }
+        self.frame_index_for_time(audio_frames as f64 / f64::from(sample_rate))
+    }
+
+    /// Temps audio (secondes) du début de l'image `frame_index`.
+    pub fn time_for_frame(&self, frame_index: u64) -> f64 {
+        self.offset_seconds + frame_index as f64 / self.fps
+    }
+
+    /// Vérifie que `frame_index` correspond à `audio_seconds` à une frame près.
+    pub fn is_within_one_frame(&self, audio_seconds: f64, frame_index: u64) -> bool {
+        let expected = self.frame_index_for_time(audio_seconds);
+        frame_index.abs_diff(expected) <= 1
+    }
+}
+
+/// Pilote un `VideoDecoder` séquentiel calé sur une horloge audio via `VideoSync`.
+pub struct SynchronizedVideo<D: VideoDecoder> {
+    decoder: D,
+    sync: VideoSync,
+    next_index: u64,
+    current: Option<VideoFrame>,
+    current_index: Option<u64>,
+}
+
+impl<D: VideoDecoder> SynchronizedVideo<D> {
+    /// Enveloppe un décodeur avec le modèle de synchronisation donné.
+    pub fn new(decoder: D, sync: VideoSync) -> Self {
+        Self {
+            decoder,
+            sync,
+            next_index: 0,
+            current: None,
+            current_index: None,
+        }
+    }
+
+    /// Modèle de synchronisation utilisé.
+    pub fn sync(&self) -> VideoSync {
+        self.sync
+    }
+
+    /// Décodeur sous-jacent.
+    pub fn decoder(&self) -> &D {
+        &self.decoder
+    }
+
+    /// Décodeur sous-jacent modifiable.
+    pub fn decoder_mut(&mut self) -> &mut D {
+        &mut self.decoder
+    }
+
+    /// Dernière image retournée.
+    pub fn current_frame(&self) -> Option<&VideoFrame> {
+        self.current.as_ref()
+    }
+
+    /// Index de la dernière image retournée.
+    pub fn current_index(&self) -> Option<u64> {
+        self.current_index
+    }
+
+    /// Avance le décodage jusqu'à l'image attendue à `audio_seconds` et la retourne.
+    ///
+    /// Lecture séquentielle : une cible qui recule conserve l'image courante, et
+    /// une cible au-delà de la fin conserve la dernière image décodée.
+    pub fn frame_at_time(&mut self, audio_seconds: f64) -> Result<Option<&VideoFrame>, VideoError> {
+        let target = self.sync.frame_index_for_time(audio_seconds);
+        if self.current_index.is_some_and(|index| target <= index) {
+            return Ok(self.current.as_ref());
+        }
+        while self.next_index <= target {
+            match self.decoder.next_frame()? {
+                Some(frame) => {
+                    self.current = Some(frame);
+                    self.current_index = Some(self.next_index);
+                    self.next_index += 1;
+                }
+                None => break,
+            }
+        }
+        Ok(self.current.as_ref())
+    }
+
+    /// Ferme le décodeur sous-jacent.
+    pub fn close(&mut self) {
+        self.decoder.close();
     }
 }
 
@@ -940,5 +1294,97 @@ mod tests {
         let wrong = VideoFrame::new(8, 8);
         let output = pipeline.compose(&wrong, &b, 0.5, &samples);
         assert_eq!(output.pixel(0, 0), [0, 0, 0, 255]);
+    }
+
+    struct VecDecoder {
+        frames: std::vec::IntoIter<VideoFrame>,
+        closed: bool,
+    }
+
+    impl VideoDecoder for VecDecoder {
+        fn dimensions(&self) -> (usize, usize) {
+            (2, 2)
+        }
+
+        fn next_frame(&mut self) -> Result<Option<VideoFrame>, VideoError> {
+            Ok(self.frames.next())
+        }
+
+        fn close(&mut self) {
+            self.closed = true;
+        }
+    }
+
+    #[test]
+    fn sync_maps_audio_time_to_video_frame_within_one_frame() {
+        let sync = VideoSync::new(30.0, 0.25).expect("sync");
+        assert_eq!(sync.frame_index_for_time(0.0), 0);
+        assert_eq!(sync.frame_index_for_time(0.25), 0);
+        assert_eq!(sync.frame_index_for_time(0.25 + 1.0 / 30.0), 1);
+        assert_eq!(sync.frame_index_for_time(0.25 + 2.5 / 30.0), 2);
+        assert_eq!(sync.frame_index_for_audio_frames(13_600, 48_000), 1);
+        assert_eq!(sync.frame_index_for_audio_frames(13_600, 0), 0);
+        assert_eq!(sync.frame_index_for_time(f64::NAN), 0);
+        assert!(sync.is_within_one_frame(0.25 + 1.0 / 30.0, 1));
+        assert!(!sync.is_within_one_frame(0.25 + 2.0 / 30.0, 0));
+        assert!((sync.time_for_frame(3) - (0.25 + 0.1)).abs() < 1e-9);
+        assert!(VideoSync::new(0.0, 0.0).is_err());
+        assert!(VideoSync::new(f64::NAN, 0.0).is_err());
+        assert!(VideoSync::new(30.0, f64::INFINITY).is_err());
+    }
+
+    #[test]
+    fn synchronized_video_drives_decoder_by_audio_time() {
+        let sync = VideoSync::new(30.0, 0.25).expect("sync");
+        let frames = (0..4)
+            .map(|index| VideoFrame::filled(2, 2, [index, 0, 0, 255]))
+            .collect::<Vec<_>>();
+        let decoder = VecDecoder {
+            frames: frames.into_iter(),
+            closed: false,
+        };
+        let mut video = SynchronizedVideo::new(decoder, sync);
+        assert_eq!(
+            video
+                .frame_at_time(0.25)
+                .expect("image")
+                .expect("présente")
+                .pixel(0, 0)[0],
+            0
+        );
+        assert_eq!(video.current_index(), Some(0));
+        assert_eq!(
+            video
+                .frame_at_time(0.25 + 2.0 / 30.0)
+                .expect("image")
+                .expect("présente")
+                .pixel(0, 0)[0],
+            2
+        );
+        assert_eq!(video.current_index(), Some(2));
+        // Cible en arrière : conserve l'image courante (pas de seek).
+        assert_eq!(
+            video
+                .frame_at_time(0.0)
+                .expect("image")
+                .expect("présente")
+                .pixel(0, 0)[0],
+            2
+        );
+        assert_eq!(video.current_index(), Some(2));
+        // Au-delà de la fin : conserve la dernière image.
+        assert_eq!(
+            video
+                .frame_at_time(10.0)
+                .expect("image")
+                .expect("présente")
+                .pixel(0, 0)[0],
+            3
+        );
+        assert_eq!(video.current_index(), Some(3));
+        video.frame_at_time(20.0).expect("fin");
+        assert_eq!(video.current_index(), Some(3));
+        video.close();
+        assert!(video.decoder().closed);
     }
 }

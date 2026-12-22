@@ -1,8 +1,8 @@
 # Audit des licences — Seamless V2
 
-- **Date** : 21 décembre 2026
-- **Branche / commit** : `V2` — `145bf21`
-- **Périmètre** : `Cargo.toml`, `Cargo.lock` et `cargo metadata --format-version 1 --locked` (toutes cibles et features résolues).
+- **Date** : 22 décembre 2026
+- **Branche / commit** : `V2` — `a1697b9`
+- **Périmètre** : `Cargo.toml`, `Cargo.lock` et `cargo metadata --format-version 1 --locked` (toutes cibles et features résolues ; 456 paquets par défaut, 464 avec `--all-features`, voir §7).
 - **Licence du projet** : MIT (`Cargo.toml` : `license = "MIT"`, fichier `LICENSE` à la racine).
 
 ## 1. Méthode
@@ -12,7 +12,7 @@
 2. Regroupement des champs `license`, `license_file` et décompte par expression SPDX.
 3. Vérification des cas sensibles : GPL/AGPL/LGPL, MPL, licences composées (`AND`), absence de licence déclarée.
 4. Recherche de secrets et de chemins absolus dans les sources (`git grep` sur les fichiers suivis hors `legacy/` et `docs/`).
-5. `cargo-deny` et `cargo-about` ne sont pas installés dans l'environnement : l'audit est **manuel**, fondé sur les métadonnées `cargo metadata`.
+5. `cargo-deny` et `cargo-about` ne sont pas installés dans l'environnement local : l'audit est fondé sur les métadonnées `cargo metadata` ; le contrôle automatique des licences est délégué à la CI (`.github/workflows/license.yml` et `deny.toml`, voir §7).
 
 Résultat brut : **456 paquets** au total, soit **455 dépendances** hors paquet racine `seamless 0.1.0`, réparties en 33 expressions de licence. Aucun paquet sans licence déclarée, aucun `license_file` seul, aucune licence AGPL.
 
@@ -115,9 +115,20 @@ Recherche en lecture seule sur les fichiers suivis (`git grep`, hors `legacy/` e
 - **Aucun secret ni fichier de clé trouvé.** Les occurrences de `password`, `client_secret`, `access_token`, `refresh_token` dans `src/` sont des champs, paramètres ou fixtures de test factices (`acc`, `ref`, `secret-1`, `access-secret`, `jeton`).
 - Chemins absolus : **aucun** dans `src/`, `tests/` ni les fichiers de configuration. Les seules occurrences sont dans `legacy/v1.2.1/docs/INSTALLATION.md` (exemples destinés à l'utilisateur, hors code V2).
 
-## 7. Limites de l'audit
+## 7. Automatisation en CI (cargo-deny)
 
-- `cargo-deny` et `cargo-about` ne sont pas installés : pas de vérification automatisée en CI ni de génération d'attributions ; audit manuel via `cargo metadata`.
+- **Workflow** : `.github/workflows/license.yml`, déclenché sur `push` et `pull_request`, permissions `contents: read`, sans secret.
+- **Outil** : `EmbarkStudios/cargo-deny-action@v2` (cargo-deny 0.22.x), configuration `deny.toml`, commande `check licenses bans sources advisories`, options `--all-features --locked`, Rust stable.
+- **Licences** : liste blanche de `deny.toml` alignée sur cet audit (15 identifiants SPDX). Toute licence hors liste fait échouer la CI. `r-efi` (`MIT OR Apache-2.0 OR LGPL-2.1-or-later`) et `self_cell` (`Apache-2.0 OR GPL-2.0-only`) passent par les branches MIT/Apache-2.0 autorisées, sans exception GPL/LGPL. `MPL-2.0` (symphonia), `OFL-1.1` et `Ubuntu-font-1.0` (polices d'`epaint_default_fonts`) sont acceptées explicitement et justifiées en commentaire dans `deny.toml`.
+- **Périmètre** : `all-features = true`, toutes cibles résolues. Avec `--all-features`, `cargo metadata --locked` compte **464 paquets** (les 456 par défaut + 8 paquets des features `jack`/`asio` : `asio-sys 0.4.0`, `jack 0.13.5`, `jack-sys 0.5.1`, `bindgen 0.72.1`, `libloading 0.7.4`, `winapi 0.3.9`, `winapi-x86_64-pc-windows-gnu 0.4.0`, `winapi-i686-pc-windows-gnu 0.4.0`), tous couverts par la liste blanche (Apache-2.0, MIT, MIT/Apache-2.0, ISC, BSD-3-Clause). Aucun crate GPL/LGPL n'est imposé, y compris avec `jack`/`asio`.
+- **Autres contrôles** : `bans` (versions multiples en avertissement, wildcards refusés), `sources` (crates.io uniquement, aucune source git), `advisories` (base RustSec récupérée sur le réseau ; vulnérabilités bloquantes sur tout le graphe, `unmaintained`/`unsound` limités aux dépendances directes par défaut, `yanked` en avertissement).
+- **cargo-about** : non activé dans cette étape. La génération des notices (MIT/Apache-2.0/MPL-2.0/OFL-1.1) exige une configuration et un template de notices qui n'ont pas pu être validés localement ; aucune archive de notices (JAR ou autre) n'est produite par la CI. La génération reste à faire avant distribution, car les obligations MIT, MPL-2.0 et OFL/Ubuntu-font subsistent.
+- **Validation locale** : l'action GitHub et `cargo-deny` ne sont pas disponibles localement. Seuls `cargo metadata --locked`, la syntaxe TOML/YAML et la couverture de la liste blanche ont été vérifiés ici ; la validation complète du workflow est à confirmer au premier passage de la CI après push.
+
+## 8. Limites de l'audit
+
+- `cargo-deny` et `cargo-about` ne sont pas installés localement : la vérification CI existe (`.github/workflows/license.yml`) mais n'a pas pu être exécutée ici ; pas de génération d'attributions en CI (voir §7).
+- Le job `advisories` dépend du réseau (clone de la base RustSec) et peut échouer si une nouvelle alerte est publiée sans changement de code ; à la date de l'audit, `unmaintained`/`unsound` transitifs (ex. `heapless 0.8.0`, `ring 0.17.14`, `xml-rs 0.8.29`) sont hors portée bloquante par défaut.
 - Les licences sont celles déclarées dans les manifestes des crates ; les textes de licence joints aux crates n'ont pas été relus un par un.
-- L'instantané couvre toutes les cibles et features résolues dans `Cargo.lock` (455 dépendances, versions spécifiques aux OS et doublons de versions compris) ; chaque binaire n'embarque qu'un sous-ensemble.
-- À refaire avant distribution (ajout de `cargo-deny` / `cargo-about` en CI, génération d'un fichier de notices pour MIT/Apache-2.0/MPL-2.0/OFL-1.1) et après tout changement de `Cargo.lock`. Cet audit n'est pas un avis juridique.
+- L'instantané couvre toutes les cibles et features résolues dans `Cargo.lock` (455 dépendances en features par défaut, 463 avec `--all-features`, versions spécifiques aux OS et doublons de versions compris) ; chaque binaire n'embarque qu'un sous-ensemble.
+- À refaire avant distribution (génération d'un fichier de notices via `cargo-about` pour MIT/Apache-2.0/MPL-2.0/OFL-1.1) et après tout changement de `Cargo.lock` ; la CI `cargo-deny` alerte déjà sur les licences, mais cet audit n'est pas un avis juridique.

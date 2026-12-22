@@ -15,6 +15,9 @@ pub mod library;
 #[cfg(feature = "audio")]
 pub mod audio;
 
+#[cfg(feature = "audio")]
+pub mod diagnostics;
+
 #[cfg(feature = "broadcast")]
 pub mod broadcast;
 

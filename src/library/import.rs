@@ -282,7 +282,8 @@ impl Library {
     }
 }
 
-fn collect_audio_files(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
+/// Dossier audio collecté récursivement pour l'import.
+pub(crate) fn collect_audio_files(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -301,7 +302,8 @@ fn collect_audio_files(root: &Path) -> Result<Vec<PathBuf>, LibraryError> {
     Ok(files)
 }
 
-fn is_audio_file(path: &Path) -> bool {
+/// Indique si l'extension du chemin correspond à un format audio importable.
+pub(crate) fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {

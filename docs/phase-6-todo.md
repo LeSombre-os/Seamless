@@ -63,12 +63,13 @@
 - [x] UI `src/ui/phase6.rs` : sondage des conteneurs A/B, choix de transition,
   chargement/retrait LUT, sliders flou/glitch, case visualiseur FFT, aperçu CPU
   synthétique, bouton plein écran (`ViewportCommand::Fullscreen`).
-- [ ] Décodage réel des flux MP4/MKV/AVI/MOV non implémenté : seul le sondage est
-  présent (ADR-019).
-- [ ] Backends GPU réels OpenGL/Vulkan/DirectX non implémentés/validés : le rendu
-  reste CPU de référence et la fenêtre `eframe`/Glow.
-- [ ] Validation réelle de la synchronisation vidéo/audio à ±1 frame et du plein
-  écran sur sortie dédiée/multi-écran (MT-P6-03/04).
+- [x] Décodage vidéo réel via backend abstrait `VideoDecoder` et
+  `FfmpegDecoder` (`ffmpeg`/`ffprobe` externes, sans shell), `VideoSync` et
+  `SynchronizedVideo`, tests MP4/MKV/AVI/MOV (`tests/video_decode.rs`,
+  ADR-020) ; boutons « Décoder image A/B » dans l'UI Phase 6.
+- [ ] Rendu GPU réel OpenGL/Vulkan/DirectX non implémenté/validé (frames CPU
+  affichées via eframe/Glow) et validation visuelle de la synchronisation
+  ±1 frame sur sortie dédiée/multi-écran (MT-P6-03/04).
 
 ## 4. 6.4 Karaoké MP3+G / CD+G — parseur et rendu local faits
 
@@ -93,7 +94,8 @@
 - [x] Callback audio sans allocation avec prise master active.
 - [ ] Icecast/Shoutcast réel audible (serveur et écoute réels).
 - [ ] Capture OBS réelle.
-- [ ] Vidéo MP4/MKV/AVI/MOV décodée et backend GPU réel OpenGL/Vulkan/DirectX.
+- [x] Décodage vidéo MP4/MKV/AVI/MOV testé avec FFmpeg externe (`tests/video_decode.rs`).
+- [ ] Backend GPU réel OpenGL/Vulkan/DirectX.
 - [ ] Synchronisation vidéo/audio mesurée à ±1 frame.
 - [ ] Karaoké MP3+G réel lisible à l'écran.
 - [ ] Plein écran dédié multi-écran.
