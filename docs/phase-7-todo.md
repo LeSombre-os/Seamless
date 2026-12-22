@@ -131,7 +131,38 @@ pour rester reproductible sans instrumentation externe.
 - [ ] ASIO et JACK compilés/validés dans une archive de release (hors build
   par défaut).
 
-## 4. Critères d'acceptation Phase 7
+## 4. 7.4 Thème clair, préférences persistantes et sauvegarde portable — fait localement (automatisé)
+
+- [x] `src/config.rs` : chemins de configuration OS (`config_dir`) et écriture atomique
+  partagée (`write_atomic`, fichier temporaire voisin puis renommage). La base
+  SQLite, les hot cues et le mapping utilisent ce répertoire standard.
+- [x] `src/controller/mapping.rs` : `default_mapping_path()` pointe sur
+  `<config>/seamless/mapping.json` (plus de fichier temporaire lié au PID) ;
+  sauvegarde atomique et test de chemin.
+- [x] `src/ui/theme.rs` : thème clair (`LIGHT_*`, `ThemeMode`) en plus du thème
+  sombre, `apply_theme(ctx, mode)` bascule les deux styles egui, helpers
+  adaptés au thème (`color_for`, `deck_color_for`, `xrun_color_for`,
+  `fps_color_for`) et contrastes WCAG clairs/sombres testés.
+- [x] `src/ui/preferences.rs` : préférences UI (thème, vue, sampler, stems) en
+  JSON versionné `preferences.json`, sauvegarde atomique et repli sur les
+  défauts si fichier absent/corrompu/version inconnue ; tests unitaires dédiés.
+- [x] `src/library/backup.rs` : export/import transactionnel des crates,
+  playlists et membres ordonnés par chemin de piste (règles seules pour les
+  playlists intelligentes), validation des noms/doublons/bornes/règles, rejet
+  des sauvegardes invalides ; tests unitaires et test d'intégration disque.
+- [x] `src/ui/backup.rs` : sauvegarde portable `seamless-backup` version 1
+  (préférences, mapping, collections), lecture/écriture atomique, validation
+  complète, tests fichier temporaire/fichier invalide/version/absence de secrets.
+- [x] `src/ui/app.rs` : chargement/sauvegarde automatique des préférences,
+  bascule de thème immédiate, panneau `Préférences / Sauvegarde` dans Racks
+  (chemin, boutons Sauvegarder/Restaurer, confirmation de remplacement,
+  statut/erreurs lisibles).
+- [ ] Validation visuelle réelle du thème clair (écrans/matériel, WCAG
+  perceptuel) et scénario manuel MT-P7-04 exécuté.
+- [ ] Restauration réelle testée sur une machine vierge/autre OS avec une
+  bibliothèque existante et un mapping matériel.
+
+## 5. Critères d'acceptation Phase 7
 
 - [x] Télémétrie locale des xruns/underruns/overflows/erreurs device exposée
   par `AudioSnapshot::capture` sans allocation côté callback.
@@ -147,16 +178,22 @@ pour rester reproductible sans instrumentation externe.
 - [x] Checklist matérielle guidée rédigée avec seuils et tableau de mesures.
 - [x] Scripts et documentation de packaging multi-OS fournis sans signature
   réelle ni chemins absolus.
+- [x] Thème clair/sombre, préférences UI et mapping persistants dans la
+  configuration OS avec écriture atomique.
+- [x] Sauvegarde/restauration portable JSON versionnée (préférences, mapping,
+  crates/playlists/membres) sans secrets, avec confirmation de remplacement.
 - [ ] Zéro xrun/underrun mesuré sur 10 min en conditions club réelles.
 - [ ] Latence réelle < 10 ms mesurée sur matériel.
 - [ ] Session 4 platines + sampler + prises master 30 min sans incident.
 - [ ] Archives release réellement construites, signées/notarisées et testées
   sur machines vierges des trois OS.
 
-## 5. Validations restantes `[ ]` (récapitulatif)
+## 6. Validations restantes `[ ]` (récapitulatif)
 
 - [ ] Télémétrie : mesure réelle 10 min / 30 min sur matériel club (Windows,
       macOS, Linux).
+- [ ] Thème clair : validation visuelle réelle et scénario MT-P7-04 exécuté.
+- [ ] Sauvegarde/restauration : essai réel sur machine vierge/autre OS.
 - [ ] Télémétrie : latence réelle mesurée < 10 ms ; latence pilote non
       observable par le snapshot actuel.
 - [ ] Checklist matérielle : exécutée et tableau rempli sur au moins une
@@ -167,5 +204,5 @@ pour rester reproductible sans instrumentation externe.
 - [ ] Signature + notarisation macOS.
 - [ ] Distribution Linux (paquets, SHA-256/GPG).
 - [ ] CI de release (workflow, publication) — hors périmètre de ce lot.
-- [ ] Scénarios manuels MT-P7-01 à MT-P7-03 définis dans `docs/manual-tests.md` ;
+- [ ] Scénarios manuels MT-P7-01 à MT-P7-04 définis dans `docs/manual-tests.md` ;
       exécution réelle restant à faire.

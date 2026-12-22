@@ -13,7 +13,9 @@ pub mod screens;
 
 pub use hid::{HidBackend, HidEvent, HidInput, HidParser, VirtualHidBackend};
 pub use lua::{LuaSandbox, ScriptAction, ScriptEvent};
-pub use mapping::{ControlBinding, ControlTrigger, MappingAction, MappingFile, MappingStore};
+pub use mapping::{
+    default_mapping_path, ControlBinding, ControlTrigger, MappingAction, MappingFile, MappingStore,
+};
 pub use midi::{send_led_feedback, MidiBackend, MidiInput, MidiMessage, VirtualMidiBackend};
 pub use screens::{JogScreen, JogScreenVendor};
 

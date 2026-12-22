@@ -19,7 +19,7 @@ pub(crate) fn draw(
     let background = if dark {
         theme::ENCRE
     } else {
-        ui.visuals().extreme_bg_color
+        theme::LIGHT_SURFACE
     };
     let border = theme::line_color(ui);
     painter.rect_filled(rect, egui::CornerRadius::same(5), background);
@@ -50,10 +50,10 @@ pub(crate) fn draw(
     } else {
         let columns = rect.width().max(1.0) as usize;
         let per_column = peaks.len().div_ceil(columns).max(1);
-        let low_color = theme::AMBRE_SIGNAL;
-        let mid_color = theme::CYAN_CUE;
-        let high_color = theme::TEXTE_FAIBLE;
-        let silent_color = theme::GRILLE;
+        let low_color = theme::color_for(ui, theme::AMBRE_SIGNAL);
+        let mid_color = theme::color_for(ui, theme::CYAN_CUE);
+        let high_color = theme::color_for(ui, theme::TEXTE_FAIBLE);
+        let silent_color = theme::color_for(ui, theme::GRILLE);
         for column in 0..columns {
             let start = column * per_column;
             if start >= peaks.len() {

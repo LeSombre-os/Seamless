@@ -716,3 +716,15 @@ Ces sc├®narios ne sont **pas** valid├®s ├á ce jour ; ils seront r├®d
 4. Valider le workflow CI de release et la publication d'artefacts (non encore créé).
 
 **Résultat attendu** : archives testées et signées sur les trois OS. **Statut : non exécuté ; scripts et `docs/packaging.md` fournis, aucune signature réelle.**
+
+### MT-P7-04 — Thème clair, préférences persistantes et sauvegarde portable
+
+**Prérequis** : application lancée, répertoire de configuration OS accessible, quelques pistes importées avec crates et playlists (dont une playlist intelligente), mapping MIDI éventuel.
+
+1. Ouvrir `Racks > Préférences / Sauvegarde`, basculer le thème entre Sombre et Clair : vérifier la lisibilité des textes, accents, boutons, VU-mètres et formes d'onde, puis redémarrer l'application pour confirmer la persistance du thème.
+2. Modifier la vue (Starter 2 / Pro 4), la banque et le mode du sampler, les réglages Stems : vérifier la mise à jour de `preferences.json` dans le dossier de configuration OS. Remplacer ce fichier par un JSON corrompu puis redémarrer : l'application doit retomber sur les valeurs par défaut sans paniquer.
+3. Effectuer un MIDI Learn puis vérifier la présence et la mise à jour de `mapping.json` dans `<config>/seamless/` (aucun fichier temporaire lié au PID) et sa persistance après redémarrage.
+4. Laisser le chemin de sauvegarde par défaut puis cliquer `Sauvegarder` : vérifier le JSON lisible (`format: seamless-backup`, `version: 1`, sections `preferences`, `mapping`, `collections`) et l'absence de secrets (jetons OAuth/YouTube, mots de passe).
+5. Modifier thème, préférences, crates et playlists, cocher la confirmation de remplacement puis cliquer `Restaurer` : vérifier le remplacement complet (membres ordonnés, règles des playlists intelligentes) et le message de bilan. Recommencer sans cocher la confirmation (refus explicite) puis avec un fichier invalide ou une version inconnue (erreur lisible, état inchangé).
+
+**Résultat attendu** : thème clair/sombre lisible et persistant, préférences et mapping conservés dans la configuration OS, sauvegarde/restauration complète et validations d'erreur explicites. **Statut : non exécuté manuellement ; tests unitaires et d'intégration locaux verts, validation visuelle réelle du thème clair et restauration sur machine vierge restant à faire.**

@@ -84,23 +84,7 @@ impl HotCueBank {
 
 /// Emplacement standard du fichier de hot cues dans la configuration utilisateur.
 pub fn default_cue_store_path() -> Option<PathBuf> {
-    let base = if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-        })
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|home| {
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-        })
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-    }?;
-    Some(base.join("seamless").join("hot_cues.tsv"))
+    crate::config::config_dir().map(|dir| dir.join("hot_cues.tsv"))
 }
 
 fn track_key(track_path: &Path) -> String {

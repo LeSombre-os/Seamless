@@ -6,6 +6,7 @@
 #![deny(missing_docs)]
 
 pub mod analysis;
+pub mod config;
 pub mod deck;
 pub mod dsp;
 

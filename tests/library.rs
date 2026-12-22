@@ -637,3 +637,85 @@ fn background_import_reports_sqlite_open_failure() {
     }
     let _ = fs::remove_dir_all(&directory);
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "système de fichiers non supporté par Miri")]
+fn collections_backup_roundtrips_through_disk_between_databases() {
+    use seamless::library::backup::CollectionBackup;
+
+    let directory = temp_import_directory("collections-backup");
+    let source_database = directory.join("source.db");
+    let target_database = directory.join("target.db");
+    let backup_file = directory.join("collections.json");
+    let track_a = Path::new("backup-integration-a.wav");
+    let track_b = Path::new("backup-integration-b.wav");
+
+    let source_export = {
+        let mut source = Library::open(&source_database).expect("base source");
+        source
+            .save_hot_cues(track_a, &HotCueBank::new())
+            .expect("piste A");
+        source
+            .save_hot_cues(track_b, &HotCueBank::new())
+            .expect("piste B");
+        let crate_id = source.create_crate("Warmup").expect("crate");
+        let tracks = source.list_tracks().expect("pistes");
+        let id_a = tracks
+            .iter()
+            .find(|track| track.path == track_a.to_string_lossy())
+            .expect("piste A listée")
+            .id;
+        let id_b = tracks
+            .iter()
+            .find(|track| track.path == track_b.to_string_lossy())
+            .expect("piste B listée")
+            .id;
+        source.add_track_to_crate(crate_id, id_b).expect("membre B");
+        source.add_track_to_crate(crate_id, id_a).expect("membre A");
+        let manual = source
+            .create_playlist("Soirée", PlaylistKind::Manual, None)
+            .expect("playlist manuelle");
+        source
+            .add_track_to_playlist(manual, id_b)
+            .expect("membre playlist");
+        source
+            .create_playlist("Peak", PlaylistKind::Smart, Some("energy >= 8"))
+            .expect("playlist intelligente");
+        let export = source.export_collections().expect("export");
+        let json = export.to_json().expect("json");
+        fs::write(&backup_file, json).expect("écriture sauvegarde");
+        export
+    };
+
+    let decoded =
+        CollectionBackup::from_json(&fs::read_to_string(&backup_file).expect("lecture sauvegarde"))
+            .expect("décodage sauvegarde");
+    assert_eq!(decoded, source_export);
+
+    let mut target = Library::open(&target_database).expect("base cible");
+    target
+        .save_hot_cues(track_a, &HotCueBank::new())
+        .expect("piste A cible");
+    target
+        .save_hot_cues(track_b, &HotCueBank::new())
+        .expect("piste B cible");
+    let report = target
+        .import_collections(&decoded, true)
+        .expect("import fichiers");
+    assert_eq!(report.crates, 1);
+    assert_eq!(report.playlists, 2);
+    assert_eq!(report.members, 3);
+    assert_eq!(report.skipped_tracks, 0);
+    assert_eq!(
+        target.export_collections().expect("ré-export"),
+        source_export
+    );
+
+    let invalid_file = directory.join("invalid.json");
+    fs::write(&invalid_file, br#"{"version":1,"crates":[],"playlists":[{"name":"X","kind":"smart","rules":"BPM BETWEEN","tracks":[]}]}"#)
+        .expect("fichier invalide");
+    assert!(
+        CollectionBackup::from_json(&fs::read_to_string(&invalid_file).expect("lecture")).is_err()
+    );
+    let _ = fs::remove_dir_all(&directory);
+}

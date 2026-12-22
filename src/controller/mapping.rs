@@ -9,6 +9,11 @@ use serde_json::{json, Map, Value};
 use super::midi::MidiMessage;
 use super::ControllerError;
 
+/// Emplacement standard du mapping dans la configuration utilisateur.
+pub fn default_mapping_path() -> Option<PathBuf> {
+    crate::config::config_dir().map(|dir| dir.join("mapping.json"))
+}
+
 /// Déclencheur MIDI normalisé, indépendant d'un canal logiciel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlTrigger {
@@ -415,17 +420,10 @@ impl MappingFile {
         Self::from_json(&text)
     }
 
-    /// Enregistre le mapping en JSON (crée les parents si nécessaire).
+    /// Enregistre atomiquement le mapping en JSON (crée les parents si nécessaire).
     pub fn save(&self, path: &Path) -> Result<(), ControllerError> {
         let json = self.to_json()?;
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|error| {
-                    ControllerError::Io(format!("{} : {error}", parent.display()))
-                })?;
-            }
-        }
-        fs::write(path, json)
+        crate::config::write_atomic(path, json.as_bytes())
             .map_err(|error| ControllerError::Io(format!("{} : {error}", path.display())))
     }
 }
@@ -568,6 +566,13 @@ mod tests {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("seamless-{label}-{unique}.json"))
+    }
+
+    #[test]
+    fn default_mapping_path_targets_config_directory() {
+        if let Some(path) = default_mapping_path() {
+            assert!(path.ends_with(Path::new("seamless").join("mapping.json")));
+        }
     }
 
     #[test]

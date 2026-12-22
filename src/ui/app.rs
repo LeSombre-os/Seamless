@@ -9,8 +9,10 @@ use std::time::Instant;
 
 use eframe::egui;
 
+use super::backup::{default_backup_path, SettingsBackup};
 #[cfg(feature = "phase6")]
 use super::phase6::Phase6Ui;
+use super::preferences::{default_preferences_path, UiPreferences, ViewMode};
 
 use crate::analysis::{bpm_from_taps, AnalysisResult, BeatGrid};
 use crate::audio::backend::{self, AudioOutput, BackendKind};
@@ -20,9 +22,9 @@ use crate::audio::sampler::{PadConfig, PadMode, SAMPLER_BANKS, SAMPLER_PADS};
 use crate::audio::stems::{StemKind, StemsMixer};
 use crate::audio::stretch::{self, StretchWorker};
 use crate::controller::{
-    send_led_feedback, HidInput, JogScreen, JogScreenVendor, LuaSandbox, MappingAction,
-    MappingStore, MidiInput, MidiMessage, ScriptAction, ScriptEvent, VirtualHidBackend,
-    VirtualMidiBackend,
+    default_mapping_path, send_led_feedback, HidInput, JogScreen, JogScreenVendor, LuaSandbox,
+    MappingAction, MappingStore, MidiInput, MidiMessage, ScriptAction, ScriptEvent,
+    VirtualHidBackend, VirtualMidiBackend,
 };
 use crate::deck::{
     beat_jump_target, default_cue_store_path, load_hot_cues, phase_error, save_hot_cues,
@@ -64,12 +66,6 @@ fn loop_beats_label(beats: f32) -> String {
     } else {
         format!("1/{}", (1.0 / beats).round() as i32)
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewMode {
-    Starter,
-    Pro,
 }
 
 enum DeckAction {
@@ -308,11 +304,24 @@ pub(crate) struct SeamlessApp {
     frames: u32,
     fps: f32,
     fps_since: Instant,
+    theme_mode: theme::ThemeMode,
+    preferences_path: Option<PathBuf>,
+    last_saved_preferences: UiPreferences,
+    preferences_error: Option<String>,
+    backup_path: String,
+    backup_replace_confirm: bool,
+    settings_status: String,
+    settings_status_is_error: bool,
 }
 
 impl SeamlessApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply_theme(&cc.egui_ctx);
+        let preferences_path = default_preferences_path();
+        let preferences = preferences_path
+            .as_deref()
+            .map(UiPreferences::load)
+            .unwrap_or_default();
+        theme::apply_theme(&cc.egui_ctx, preferences.theme);
         let (orphan_engine, engine) = Engine::new(48_000.0);
         drop(orphan_engine);
         let (analysis_tx, analysis_rx) = mpsc::channel();
@@ -354,12 +363,12 @@ impl SeamlessApp {
         if let Err(error) = hid.open("hidraw-DDJ-400 (virtuel)") {
             controller_status = format!("{controller_status} ; HID : {error}");
         }
-        let mapping_path = std::env::temp_dir().join(format!(
-            "seamless-controller-mapping-{}.json",
-            std::process::id()
-        ));
-        let mapping_store = MappingStore::load_or_default(mapping_path).ok();
+        let mapping_store =
+            default_mapping_path().and_then(|path| MappingStore::load_or_default(path).ok());
         let lua = LuaSandbox::new(50_000).ok();
+        let backup_path = default_backup_path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
         let mut app = Self {
             engine,
             orphan_engine: None,
@@ -369,19 +378,19 @@ impl SeamlessApp {
             master_device: None,
             cue_device: None,
             sample_rate: 48_000,
-            view_mode: ViewMode::Starter,
+            view_mode: preferences.view_mode,
             decks: std::array::from_fn(|_| DeckUi::new()),
             load_paths: std::array::from_fn(|_| String::new()),
-            sampler_bank: 0,
-            sampler_pad_mode: PadMode::OneShot,
-            sampler_master: true,
-            sampler_cue: false,
-            sampler_sync_bpm: true,
-            sampler_capture_pad: 0,
+            sampler_bank: preferences.sampler_bank,
+            sampler_pad_mode: preferences.sampler_pad_mode,
+            sampler_master: preferences.sampler_master,
+            sampler_cue: preferences.sampler_cue,
+            sampler_sync_bpm: preferences.sampler_sync_bpm,
+            sampler_capture_pad: preferences.sampler_capture_pad,
             stems_mixer: StemsMixer::new(48_000.0),
-            stems_eq: true,
-            stems_gain: [1.0; 4],
-            stems_filter: [0.0; 4],
+            stems_eq: preferences.stems_eq,
+            stems_gain: preferences.stems_gain,
+            stems_filter: preferences.stems_filter,
             midi_inbox,
             midi_outbox,
             midi,
@@ -433,7 +442,16 @@ impl SeamlessApp {
             frames: 0,
             fps: 0.0,
             fps_since: Instant::now(),
+            theme_mode: preferences.theme,
+            preferences_path,
+            last_saved_preferences: preferences,
+            preferences_error: None,
+            backup_path,
+            backup_replace_confirm: false,
+            settings_status: String::new(),
+            settings_status_is_error: false,
         };
+        app.apply_stems_preferences();
         app.refresh_devices();
         app.start_audio();
         app.refresh_library_tracks();
@@ -1469,8 +1487,14 @@ impl SeamlessApp {
                         .extra_letter_spacing(2.5)
                         .color(theme::text_color(ui)),
                 );
+                let badge_fill = theme::palette_color(dark, theme::AMBRE_SIGNAL);
+                let badge_text = if dark {
+                    theme::ENCRE
+                } else {
+                    egui::Color32::WHITE
+                };
                 egui::Frame::new()
-                    .fill(theme::AMBRE_SIGNAL)
+                    .fill(badge_fill)
                     .corner_radius(egui::CornerRadius::same(4))
                     .inner_margin(egui::Margin::symmetric(6, 1))
                     .show(ui, |ui| {
@@ -1478,7 +1502,7 @@ impl SeamlessApp {
                             egui::RichText::new("V2")
                                 .strong()
                                 .size(11.0)
-                                .color(theme::ENCRE),
+                                .color(badge_text),
                         );
                     });
                 ui.label(
@@ -1508,10 +1532,15 @@ impl SeamlessApp {
                     ui,
                     "FPS",
                     &format!("{:.0}", self.fps),
-                    theme::fps_color(self.fps),
+                    theme::fps_color_for(ui, self.fps),
                 );
                 let xruns = self.engine.xruns();
-                theme::status_pill(ui, "Xruns", &xruns.to_string(), theme::xrun_color(xruns));
+                theme::status_pill(
+                    ui,
+                    "Xruns",
+                    &xruns.to_string(),
+                    theme::xrun_color_for(ui, xruns),
+                );
             });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -1566,8 +1595,12 @@ impl SeamlessApp {
                     *start_requested = true;
                 }
                 ui.separator();
-                ui.selectable_value(&mut self.view_mode, ViewMode::Starter, "Starter 2");
-                ui.selectable_value(&mut self.view_mode, ViewMode::Pro, "Pro 4");
+                ui.selectable_value(
+                    &mut self.view_mode,
+                    ViewMode::Starter,
+                    ViewMode::Starter.label(),
+                );
+                ui.selectable_value(&mut self.view_mode, ViewMode::Pro, ViewMode::Pro.label());
             });
         });
     }
@@ -1581,7 +1614,7 @@ impl SeamlessApp {
         actions: &mut Vec<DeckAction>,
         sample_rate: u32,
     ) {
-        let accent = theme::deck_color(index);
+        let accent = theme::deck_color_for(ui, index);
         let response = theme::card_frame(ui, accent).show(ui, |ui| {
             Self::deck_content(ui, index, deck, load_path, engine, actions, sample_rate);
         });
@@ -1597,7 +1630,7 @@ impl SeamlessApp {
         actions: &mut Vec<DeckAction>,
         sample_rate: u32,
     ) {
-        let accent = theme::deck_color(index);
+        let accent = theme::deck_color_for(ui, index);
         let playing = engine.deck_playing(index);
         ui.horizontal(|ui| {
             ui.label(
@@ -1838,8 +1871,13 @@ impl SeamlessApp {
                 } else {
                     ui.visuals().widgets.inactive.bg_fill
                 };
+                let text_color = if cue.is_some() {
+                    egui::Color32::WHITE
+                } else {
+                    theme::text_color(ui)
+                };
                 let response = ui.add(
-                    egui::Button::new(text)
+                    egui::Button::new(egui::RichText::new(text).color(text_color))
                         .fill(fill)
                         .min_size(egui::vec2(54.0, 34.0)),
                 );
@@ -2396,7 +2434,7 @@ impl SeamlessApp {
                     if device_errors == 0 {
                         muted
                     } else {
-                        theme::xrun_color(device_errors)
+                        theme::xrun_color_for(ui, device_errors)
                     },
                 );
             });
@@ -2511,6 +2549,245 @@ impl SeamlessApp {
             .small()
             .weak(),
         );
+    }
+
+    fn current_preferences(&self) -> UiPreferences {
+        UiPreferences {
+            theme: self.theme_mode,
+            view_mode: self.view_mode,
+            sampler_bank: self.sampler_bank,
+            sampler_pad_mode: self.sampler_pad_mode,
+            sampler_master: self.sampler_master,
+            sampler_cue: self.sampler_cue,
+            sampler_sync_bpm: self.sampler_sync_bpm,
+            sampler_capture_pad: self.sampler_capture_pad,
+            stems_eq: self.stems_eq,
+            stems_gain: self.stems_gain,
+            stems_filter: self.stems_filter,
+        }
+    }
+
+    fn apply_stems_preferences(&mut self) {
+        self.stems_mixer.set_stems_eq(self.stems_eq);
+        for (index, stem) in StemKind::ALL.iter().enumerate() {
+            self.stems_mixer
+                .set_stem_gain(*stem, self.stems_gain[index]);
+            self.stems_mixer
+                .set_stem_filter(*stem, self.stems_filter[index], 0.3);
+        }
+    }
+
+    fn sync_preferences(&mut self) {
+        let snapshot = self.current_preferences();
+        if snapshot == self.last_saved_preferences {
+            return;
+        }
+        self.last_saved_preferences = snapshot.clone();
+        match &self.preferences_path {
+            Some(path) => match snapshot.save(path) {
+                Ok(()) => self.preferences_error = None,
+                Err(error) => self.preferences_error = Some(format!("préférences : {error}")),
+            },
+            None => {
+                self.preferences_error =
+                    Some("répertoire de configuration introuvable".to_string());
+            }
+        }
+    }
+
+    fn resolved_backup_path(&self) -> Result<PathBuf, String> {
+        let trimmed = self.backup_path.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+        default_backup_path().ok_or_else(|| "répertoire de configuration introuvable".to_string())
+    }
+
+    fn report_settings(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(message) => {
+                self.settings_status = message;
+                self.settings_status_is_error = false;
+            }
+            Err(error) => {
+                self.settings_status = error;
+                self.settings_status_is_error = true;
+            }
+        }
+    }
+
+    fn save_backup(&mut self) {
+        let result = (|| -> Result<String, String> {
+            let path = self.resolved_backup_path()?;
+            let Some(library) = self.library.as_ref() else {
+                return Err("sauvegarde impossible : bibliothèque indisponible".to_string());
+            };
+            let collections = library
+                .export_collections()
+                .map_err(|error| format!("export collections : {error}"))?;
+            let Some(store) = self.mapping_store.as_ref() else {
+                return Err("sauvegarde impossible : mapping indisponible".to_string());
+            };
+            let backup = SettingsBackup {
+                preferences: self.current_preferences(),
+                mapping: store.mapping().clone(),
+                collections,
+            };
+            backup
+                .write_to_path(&path)
+                .map_err(|error| format!("écriture sauvegarde : {error}"))?;
+            Ok(format!(
+                "Sauvegarde écrite : {} ({} crate(s), {} playlist(s))",
+                path.display(),
+                backup.collections.crates.len(),
+                backup.collections.playlists.len()
+            ))
+        })();
+        self.report_settings(result);
+    }
+
+    fn restore_backup(&mut self, ctx: &egui::Context) {
+        let result = self.apply_backup_restore(ctx);
+        self.report_settings(result);
+    }
+
+    fn apply_backup_restore(&mut self, ctx: &egui::Context) -> Result<String, String> {
+        let path = self.resolved_backup_path()?;
+        let backup = SettingsBackup::read_from_path(&path)?;
+        if self.library.is_none() {
+            return Err("restauration impossible : bibliothèque indisponible".to_string());
+        }
+        let mapping_path = match self.mapping_store.as_ref() {
+            Some(store) => store.path().to_path_buf(),
+            None => default_mapping_path()
+                .ok_or_else(|| "répertoire de configuration introuvable".to_string())?,
+        };
+        backup
+            .mapping
+            .save(&mapping_path)
+            .map_err(|error| format!("écriture mapping : {error}"))?;
+        if let Some(store) = self.mapping_store.as_mut() {
+            store
+                .reload()
+                .map_err(|error| format!("rechargement mapping : {error}"))?;
+            store.cancel_learn();
+        } else {
+            let store = MappingStore::load_or_default(mapping_path)
+                .map_err(|error| format!("rechargement mapping : {error}"))?;
+            self.mapping_store = Some(store);
+        }
+        let preferences = backup.preferences;
+        self.theme_mode = preferences.theme;
+        self.view_mode = preferences.view_mode;
+        self.sampler_bank = preferences.sampler_bank;
+        self.sampler_pad_mode = preferences.sampler_pad_mode;
+        self.sampler_master = preferences.sampler_master;
+        self.sampler_cue = preferences.sampler_cue;
+        self.sampler_sync_bpm = preferences.sampler_sync_bpm;
+        self.sampler_capture_pad = preferences.sampler_capture_pad;
+        self.stems_eq = preferences.stems_eq;
+        self.stems_gain = preferences.stems_gain;
+        self.stems_filter = preferences.stems_filter;
+        self.apply_stems_preferences();
+        theme::apply_theme(ctx, self.theme_mode);
+        if let Some(preferences_path) = self.preferences_path.clone() {
+            preferences
+                .save(&preferences_path)
+                .map_err(|error| format!("enregistrement préférences : {error}"))?;
+            self.preferences_error = None;
+        } else {
+            self.preferences_error = Some("répertoire de configuration introuvable".to_string());
+        }
+        self.last_saved_preferences = preferences;
+        let report = match self.library.as_mut() {
+            Some(library) => library
+                .import_collections(&backup.collections, true)
+                .map_err(|error| format!("import collections : {error}"))?,
+            None => return Err("restauration impossible : bibliothèque indisponible".to_string()),
+        };
+        self.refresh_library_tracks();
+        self.refresh_library_collections();
+        self.library_status = format!(
+            "Restauration : {} crate(s), {} playlist(s), {} membre(s), {} piste(s) ignorée(s)",
+            report.crates, report.playlists, report.members, report.skipped_tracks
+        );
+        self.backup_replace_confirm = false;
+        Ok(format!(
+            "Restauration terminée depuis {} : {} crate(s), {} playlist(s), {} membre(s), {} piste(s) ignorée(s)",
+            path.display(),
+            report.crates,
+            report.playlists,
+            report.members,
+            report.skipped_tracks
+        ))
+    }
+
+    fn preferences_panel(&mut self, ui: &mut egui::Ui) {
+        theme::section_label(ui, "Apparence");
+        ui.horizontal(|ui| {
+            ui.label("Thème");
+            let previous = self.theme_mode;
+            for mode in theme::ThemeMode::ALL {
+                ui.selectable_value(&mut self.theme_mode, mode, mode.label());
+            }
+            if self.theme_mode != previous {
+                theme::apply_theme(ui.ctx(), self.theme_mode);
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "Le thème, la vue, le sampler, les stems et le mapping sont enregistrés \
+                 automatiquement dans la configuration utilisateur.",
+            )
+            .small()
+            .weak(),
+        );
+        theme::section_label(ui, "Sauvegarde portable");
+        ui.label(
+            egui::RichText::new(
+                "JSON versionné : préférences UI, mapping contrôleurs, crates, playlists et \
+                 membres. Aucun secret (OAuth/YouTube, mots de passe) n'est inclus.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Chemin");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.backup_path)
+                    .id_salt("backup-path")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            if theme::button_primary(ui, "Sauvegarder", theme::AMBRE_SIGNAL).clicked() {
+                self.save_backup();
+            }
+            if theme::button_outline(ui, "Restaurer", theme::ALERTE).clicked() {
+                if self.backup_replace_confirm {
+                    self.restore_backup(ui.ctx());
+                } else {
+                    self.report_settings(Err(
+                        "Restauration refusée : cochez la confirmation de remplacement."
+                            .to_string(),
+                    ));
+                }
+            }
+        });
+        ui.checkbox(
+            &mut self.backup_replace_confirm,
+            "Je confirme le remplacement des préférences, du mapping, des crates et playlists",
+        );
+        if !self.settings_status.is_empty() {
+            if self.settings_status_is_error {
+                ui.colored_label(ui.visuals().error_fg_color, &self.settings_status);
+            } else {
+                ui.label(&self.settings_status);
+            }
+        }
+        if let Some(error) = &self.preferences_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
     }
 
     fn apply_mapping_action(&mut self, action: MappingAction) {
@@ -2925,6 +3202,9 @@ impl SeamlessApp {
             egui::CollapsingHeader::new("Bibliothèque")
                 .default_open(false)
                 .show(ui, |ui| self.library_panel(ui, actions));
+            egui::CollapsingHeader::new("Préférences / Sauvegarde")
+                .default_open(false)
+                .show(ui, |ui| self.preferences_panel(ui));
         });
     }
 
@@ -2938,14 +3218,14 @@ impl SeamlessApp {
             let health_color = if health == 0 {
                 theme::CYAN_CUE
             } else {
-                theme::xrun_color(health)
+                theme::xrun_color_for(ui, health)
             };
             theme::status_pill(ui, "Santé", &format!("{health} erreur(s)"), health_color);
             theme::status_pill(
                 ui,
                 "Xruns",
                 &snapshot.xruns.to_string(),
-                theme::xrun_color(snapshot.xruns),
+                theme::xrun_color_for(ui, snapshot.xruns),
             );
             let playing = snapshot.playing_decks();
             theme::status_pill(
@@ -2964,6 +3244,19 @@ impl SeamlessApp {
             .num_columns(2)
             .spacing([18.0, 4.0])
             .show(ui, |ui| {
+                let cue_errors = snapshot
+                    .cue_overflows
+                    .saturating_add(snapshot.cue_underruns);
+                let cue_error_color = if cue_errors == 0 {
+                    value_color
+                } else {
+                    theme::xrun_color_for(ui, cue_errors)
+                };
+                let device_error_color = if snapshot.device_errors == 0 {
+                    value_color
+                } else {
+                    theme::xrun_color_for(ui, snapshot.device_errors)
+                };
                 let mut row = |label: &str, value: String, color: egui::Color32| {
                     ui.label(egui::RichText::new(label).color(label_color));
                     ui.label(egui::RichText::new(value).monospace().color(color));
@@ -2974,26 +3267,15 @@ impl SeamlessApp {
                     .collect::<Vec<_>>()
                     .join(" · ");
                 row("Underruns decks", underruns, value_color);
-                let cue_errors = snapshot
-                    .cue_overflows
-                    .saturating_add(snapshot.cue_underruns);
                 row(
                     "Cue overflow / underrun",
                     format!("{} / {}", snapshot.cue_overflows, snapshot.cue_underruns),
-                    if cue_errors == 0 {
-                        value_color
-                    } else {
-                        theme::xrun_color(cue_errors)
-                    },
+                    cue_error_color,
                 );
                 row(
                     "Erreurs device",
                     snapshot.device_errors.to_string(),
-                    if snapshot.device_errors == 0 {
-                        value_color
-                    } else {
-                        theme::xrun_color(snapshot.device_errors)
-                    },
+                    device_error_color,
                 );
                 row(
                     "Buffer",
@@ -3161,6 +3443,7 @@ impl eframe::App for SeamlessApp {
         if start_requested {
             self.start_audio();
         }
+        self.sync_preferences();
 
         self.frames += 1;
         let elapsed = self.fps_since.elapsed().as_secs_f32();

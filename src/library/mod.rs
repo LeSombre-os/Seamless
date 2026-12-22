@@ -3,6 +3,7 @@
 
 pub mod automix;
 pub mod background;
+pub mod backup;
 pub mod http;
 pub mod id3;
 pub mod import;
@@ -175,23 +176,7 @@ impl From<std::io::Error> for LibraryError {
 
 /// Emplacement standard de la base dans la configuration utilisateur.
 pub fn default_database_path() -> Option<PathBuf> {
-    let base = if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
-        })
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|home| {
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-        })
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-    }?;
-    Some(base.join("seamless").join("seamless.db"))
+    crate::config::config_dir().map(|dir| dir.join("seamless.db"))
 }
 
 /// Base SQLite de la bibliothèque, ouverte avec son schéma à jour.

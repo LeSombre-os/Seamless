@@ -116,4 +116,5 @@ D├®tail et validations restantes : [`docs/phase-6-todo.md`](phase-6-todo.md),
 - [x] Décodage vidéo réel via backend FFmpeg externe (`FfmpegDecoder`, `VideoSync`, `SynchronizedVideo`, ADR-020) ; rendu GPU réel et sync visible ±1 frame restant `[ ]`.
 - [x] Import bibliothèque en arrière-plan (`BackgroundImporter`, SQLite WAL/busy_timeout), UI refondue (thème Encre/Ambre/Cyan, rail de transport, cartes decks, VU-mètres segmentés, panneau Diagnostics) et tests thème.
 - [x] Automatisation licences : `docs/licences.md`, `deny.toml` et workflow CI `Licences` (ADR-021) ; `cargo-about` et notices de distribution restant à faire.
+- [x] 7.4 Thème clair/sombre et helpers WCAG, préférences UI persistantes (`preferences.json`), mapping dans la configuration OS (`mapping.json`), sauvegarde/restauration portable `seamless-backup` v1 (préférences, mapping, crates/playlists/membres, sans secrets) et panneau Préférences / Sauvegarde ; validation visuelle réelle du thème clair et restauration sur machine vierge restant `[ ]`.
 - Détail : [`docs/phase-7-todo.md`](phase-7-todo.md), [`docs/packaging.md`](packaging.md), ADR-020 et ADR-021.
