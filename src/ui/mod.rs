@@ -3,6 +3,7 @@
 mod app;
 mod auto_dj;
 mod backup;
+mod library_picker;
 #[cfg(feature = "phase6")]
 mod phase6;
 mod preferences;

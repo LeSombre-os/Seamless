@@ -481,7 +481,7 @@ La Phase 1 est valid├®e lorsque :
 
 **Pr├®requis** : dossier de musique r├®el (WAV/MP3/FLAC/OGG/M4A, fichiers avec/sans tags ID3v2.3/v2.4 et pochettes), acc├¿s r├®seau pour MusicBrainz/Cover Art Archive si pochettes en ligne test├®es.
 
-1. Importer un dossier via le champ ┬½ Dossier ┬╗ puis ┬½ Importer ┬╗ de l'UI ; v├®rifier le rapport scann├®s/ajout├®s/doublons/erreurs et la liste des pistes.
+1. Importer un dossier ou plusieurs fichiers/dossiers via la zone « Chemins à importer » (un par ligne) ou le sélecteur « Parcourir… » puis « Importer » de l'UI ; vérifier le rapport scannés/ajoutés/doublons/erreurs et la liste des pistes.
 2. Importer ├á nouveau le m├¬me dossier : v├®rifier que tous les fichiers sont compt├®s comme doublons (empreinte SHA-256 ou artiste/titre) et qu'aucune piste n'est dupliqu├®e.
 3. V├®rifier titre/artiste/album/dur├®e des MP3 ID3v2.3 et v2.4, ainsi que la pochette stock├®e en base (`covers`) ; couper le r├®seau et v├®rifier que l'import reste fonctionnel avec un avertissement de pochette non bloquant.
 4. Importer un corpus d'environ 10 000 fichiers et mesurer la dur├®e totale (< 2 min attendu) et la taille de `seamless.db` (< 500 Mo attendu).
@@ -521,6 +521,17 @@ La Phase 1 est valid├®e lorsque :
 5. V├®rifier que l'avertissement CGU YouTube Music est affich├® dans le panneau Biblioth├¿que.
 
 **R├®sultat attendu** : OAuth/cache/recherche/lecture r├®els fonctionnels et avertissement visible. **Statut : non ex├®cut├® (identifiants/r├®seau/yt-dlp requis) ; tests unitaires OAuth PKCE/URL/├®change/refresh, chiffrement tokens/cache, API YouTube et runner yt-dlp mock├®s verts ; avertissement CGU compil├® dans l'UI.**
+
+### MT-P3-06 — Import multi-chemins et sélecteur de fichiers/dossiers
+
+**Prérequis** : dossier de musique réel avec sous-dossiers, quelques fichiers audio et un fichier non audio.
+
+1. Dans l'onglet Bibliothèque, coller plusieurs chemins (fichiers et dossiers) un par ligne, y compris des chemins entre guillemets et une ligne vide, puis cliquer « Importer » : vérifier que seuls les chemins valides sont transmis, que les doublons sont ignorés et que le rapport d'import couvre tous les éléments.
+2. Cliquer « Parcourir… » : vérifier que la fenêtre s'ouvre sur un répertoire existant déduit des chemins saisis, que « Parent » et le clic sur un dossier permettent de naviguer, que les fichiers non audio sont masqués et que les dossiers sont listés avant les fichiers.
+3. Cocher un ou plusieurs fichiers/dossiers (ou utiliser « Choisir ce dossier »), cliquer « Ajouter la sélection » : vérifier que les chemins sont ajoutés à la zone de texte sans doublons et que « Importer » lance l'import.
+4. Tester « Fermer », « Tout désélectionner » et un dossier illisible/supprimé : vérifier l'absence de panique et le message d'erreur français.
+
+**Résultat attendu** : collage multi-chemins et sélection guidée opérationnels, sans nouvelle dépendance, erreurs lisibles. **Statut : non exécuté manuellement ; 5 tests unitaires `ui::library_picker` et tests d'import existants verts localement.**
 
 ## Phase 4 ÔÇö effets (4.1 impl├®ment├®, validations r├®elles non ex├®cut├®es)
 
@@ -677,7 +688,7 @@ Ces sc├®narios ne sont **pas** valid├®s ├á ce jour ; ils seront r├®d
 | --- | --- |
 | Phase 1 ÔÇö C┼ôur audio, UI, analyse | Sc├®narios MT-P1-01 ├á MT-P1-08 ci-dessus |
 | Phase 2 - Pr├®cision et performance | MT-P2-01 ├á MT-P2-08 ci-dessus |
-| Phase 3 ÔÇö Biblioth├¿que et streaming | Sc├®narios MT-P3-01 ├á MT-P3-05 ci-dessus |
+| Phase 3 ÔÇö Biblioth├¿que et streaming | Sc├®narios MT-P3-01 ├á MT-P3-06 ci-dessus |
 | Phase 4 ÔÇö Effets, sampler, stems | MT-P4-01 ├á MT-P4-04 ci-dessus ; validations r├®elles (CPU, ├®coute, SNR Demucs, stabilit├® 30 min) ├á ex├®cuter sur mat├®riel |
 | Phase 5 ÔÇö Mat├®riel | MT-P5-01 ├á MT-P5-03 ci-dessus ; validations r├®elles (DDJ-400/LEDs/├®crans, carte phono, timecodes propri├®taires, latence < 2 ms) ├á ex├®cuter sur mat├®riel |
 | Phase 6 ÔÇö Enregistrement, vid├®o, broadcast | MT-P6-01 ├á MT-P6-05 ci-dessus ; validations r├®elles (Icecast/Shoutcast + OBS, d├®codage GPU MP4/MKV/AVI/MOV, sync ┬▒1 frame, karaok├® MP3+G) ├á ex├®cuter sur mat├®riel |

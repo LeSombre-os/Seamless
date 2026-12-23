@@ -15,6 +15,9 @@ use super::phase6::Phase6Ui;
 use super::preferences::{default_preferences_path, UiPreferences, ViewMode};
 
 use super::auto_dj::{AutoDjDetails, AutoDjHost, AutoDjRuntime};
+use super::library_picker::{
+    merge_import_paths, parse_import_paths, picker_start_dir, LibraryPicker, LibraryPickerOutcome,
+};
 use crate::analysis::{bpm_from_taps, AnalysisResult, BeatGrid};
 use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
@@ -285,6 +288,7 @@ pub(crate) struct SeamlessApp {
     library_importer: Option<BackgroundImporter>,
     library_error: Option<String>,
     library_import_path: String,
+    library_picker: Option<LibraryPicker>,
     library_search: String,
     library_sort_field: TrackField,
     library_sort_desc: bool,
@@ -431,6 +435,7 @@ impl SeamlessApp {
             library_importer: None,
             library_error,
             library_import_path: String::new(),
+            library_picker: None,
             library_search: String::new(),
             library_sort_field: TrackField::Artist,
             library_sort_desc: false,
@@ -1034,18 +1039,47 @@ impl SeamlessApp {
         }
     }
 
+    fn library_picker_window(&mut self, ctx: &egui::Context) {
+        let outcome = self.library_picker.as_mut().map(|picker| picker.show(ctx));
+        match outcome {
+            Some(LibraryPickerOutcome::Open) | None => {}
+            Some(LibraryPickerOutcome::Close) => self.library_picker = None,
+            Some(LibraryPickerOutcome::Add(paths)) => {
+                if !paths.is_empty() {
+                    self.library_import_path =
+                        merge_import_paths(&self.library_import_path, &paths);
+                    self.library_status = format!(
+                        "{} chemin(s) prêt(s) à importer",
+                        parse_import_paths(&self.library_import_path).len()
+                    );
+                }
+                self.library_picker = None;
+            }
+        }
+    }
+
     fn library_panel(&mut self, ui: &mut egui::Ui, actions: &mut Vec<DeckAction>) {
+        ui.label("Chemins à importer (un fichier ou dossier par ligne)");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.library_import_path)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Collez un ou plusieurs chemins, ou utilisez Parcourir…"),
+        );
         ui.horizontal(|ui| {
-            ui.label("Dossier");
-            ui.text_edit_singleline(&mut self.library_import_path);
             if ui.button("Importer").clicked() {
-                let path = PathBuf::from(self.library_import_path.trim());
-                if path.as_os_str().is_empty() {
-                    self.library_status = "Indiquez un dossier à importer".to_string();
+                let paths = parse_import_paths(&self.library_import_path);
+                if paths.is_empty() {
+                    self.library_status = "Indiquez au moins un chemin à importer".to_string();
                 } else {
-                    self.start_library_import(vec![path]);
+                    self.start_library_import(paths);
                 }
             }
+            if ui.button("Parcourir…").clicked() {
+                let start_dir = picker_start_dir(&self.library_import_path);
+                self.library_picker = Some(LibraryPicker::open(start_dir));
+            }
+            ui.label("Fichiers et dossiers acceptés ; les chemins entre guillemets sont reconnus.");
         });
 
         let mut refresh = false;
@@ -4057,6 +4091,7 @@ impl eframe::App for SeamlessApp {
                 });
         });
 
+        self.library_picker_window(ui.ctx());
         self.apply_actions(actions);
         if start_requested {
             self.start_audio();
