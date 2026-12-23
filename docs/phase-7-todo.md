@@ -162,7 +162,34 @@ pour rester reproductible sans instrumentation externe.
 - [ ] Restauration réelle testée sur une machine vierge/autre OS avec une
   bibliothèque existante et un mapping matériel.
 
-## 5. Critères d'acceptation Phase 7
+## 5. Mode Auto-DJ — fait localement (automatisé)
+
+- [x] `src/library/auto_dj.rs` : machine à états (`Idle`, `Preparing`, `Playing`,
+  `Syncing`, `Crossfading`, `LoadingNext`, `Paused`, `Takeover`, `Error`),
+  sélection `Sequential`/`Smart` avec repli progressif, anti-répétition,
+  planification des transitions (`Fade`, `Cut`, `TempoMatch`), points
+  d'entrée/sortie sur beatgrid/hot cues, rampes de tempo/phase, échange de
+  basses limité aux transitions longues avec analyse entrante réelle, reprise
+  manuelle, pause, fondu d'urgence et gestion des échecs de chargement.
+- [x] `src/ui/auto_dj.rs` : exécuteur `AutoDjRuntime` et trait hôte
+  `AutoDjHost`, boucle d'événements bornée, traduction des sélections et
+  chargements en commandes moteur ; 4 tests à hôte factice.
+- [x] `src/ui/app.rs` : panneau Auto-DJ (sources Bibliothèque/Crate/Playlist/
+  Historique, mode de sélection, politique de transition, durée de fondu,
+  boucle, quantification, contrôles Démarrer/Pause/Reprendre/Prendre la
+  main/Fondu d'urgence/Réessayer/Arrêter, état, file, erreurs, statistiques et
+  notices), persistance de la configuration et de la file dans SQLite,
+  historique des lectures enregistré via `Library::record_history`.
+- [x] `src/library/mod.rs` : accès générique `Library::get_setting` /
+  `set_setting` (upsert de la table `settings`).
+- [x] Tests automatisés : 35 tests unitaires du cœur, 4 tests de l'exécuteur,
+  3 tests d'intégration SQLite (`tests/auto_dj.rs`) verts ; scénarios manuels
+  `MT-AUTODJ-01` à `MT-AUTODJ-10` ajoutés dans `docs/manual-tests.md`.
+- [ ] Validation réelle : session club de 30 minutes avec enchaînements
+  automatiques sans drop audio, mesure de latence < 10 ms et écoute des
+  transitions (MT-AUTODJ-01 à MT-AUTODJ-10) — non exécutée, reste `[ ]`.
+
+## 6. Critères d'acceptation Phase 7
 
 - [x] Télémétrie locale des xruns/underruns/overflows/erreurs device exposée
   par `AudioSnapshot::capture` sans allocation côté callback.
@@ -182,13 +209,16 @@ pour rester reproductible sans instrumentation externe.
   configuration OS avec écriture atomique.
 - [x] Sauvegarde/restauration portable JSON versionnée (préférences, mapping,
   crates/playlists/membres) sans secrets, avec confirmation de remplacement.
+- [x] Mode Auto-DJ : machine à états, sélection séquentielle/Smart, transitions
+  planifiées, exécuteur UI, persistance SQLite et tests unitaires/intégration
+  verts (35 + 4 + 3).
 - [ ] Zéro xrun/underrun mesuré sur 10 min en conditions club réelles.
 - [ ] Latence réelle < 10 ms mesurée sur matériel.
 - [ ] Session 4 platines + sampler + prises master 30 min sans incident.
 - [ ] Archives release réellement construites, signées/notarisées et testées
   sur machines vierges des trois OS.
 
-## 6. Validations restantes `[ ]` (récapitulatif)
+## 7. Validations restantes `[ ]` (récapitulatif)
 
 - [ ] Télémétrie : mesure réelle 10 min / 30 min sur matériel club (Windows,
       macOS, Linux).
@@ -206,3 +236,5 @@ pour rester reproductible sans instrumentation externe.
 - [ ] CI de release (workflow, publication) — hors périmètre de ce lot.
 - [ ] Scénarios manuels MT-P7-01 à MT-P7-04 définis dans `docs/manual-tests.md` ;
       exécution réelle restant à faire.
+- [ ] Scénarios Auto-DJ MT-AUTODJ-01 à MT-AUTODJ-10 : exécution réelle,
+      écoute des transitions et session club de 30 min restant à faire.

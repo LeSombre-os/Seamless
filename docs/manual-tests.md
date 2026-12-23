@@ -728,3 +728,117 @@ Ces sc├®narios ne sont **pas** valid├®s ├á ce jour ; ils seront r├®d
 5. Modifier thème, préférences, crates et playlists, cocher la confirmation de remplacement puis cliquer `Restaurer` : vérifier le remplacement complet (membres ordonnés, règles des playlists intelligentes) et le message de bilan. Recommencer sans cocher la confirmation (refus explicite) puis avec un fichier invalide ou une version inconnue (erreur lisible, état inchangé).
 
 **Résultat attendu** : thème clair/sombre lisible et persistant, préférences et mapping conservés dans la configuration OS, sauvegarde/restauration complète et validations d'erreur explicites. **Statut : non exécuté manuellement ; tests unitaires et d'intégration locaux verts, validation visuelle réelle du thème clair et restauration sur machine vierge restant à faire.**
+
+## Auto-DJ — exécution automatique de la file
+
+**Statut : cœur et orchestrateur UI implémentés, tests unitaires/intégration locaux à valider ; scénarios réels, écoute, matériel et session club ci-dessous non exécutés.** Les transitions utilisent les commandes existantes du moteur hors callback audio ; le limiteur brickwall master reste toujours le dernier étage.
+
+### MT-AUTODJ-01 — Démarrage d'une file, premier morceau et arrêt propre
+
+**Prérequis** : sortie audio active, bibliothèque locale avec au moins deux pistes importées et analysées (BPM/clé/énergie), une crate ordonnée ou une playlist.
+
+1. Ouvrir `Racks > Auto-DJ`, choisir la crate, le mode `Ordre de la file`, une transition `Fondu` et un fondu de 4 s, puis cliquer `Démarrer`.
+2. Vérifier le passage `Préparation` → `Lecture`, le démarrage effectif du premier morceau sur A, l'affichage du morceau courant et du suivant préchargé, l'enregistrement dans l'historique et les notices du journal.
+3. Cliquer `Arrêter` pendant la lecture : vérifier le fondu de sortie, l'arrêt des decks A/B, le retour `Inactif`, la restauration des réglages manuels mémorisés (crossfader, courbe, volumes, EQ bas, pitch, sync) et la persistance de la configuration/file après redémarrage.
+4. Tester `Démarrer` avec moins de deux pistes lisibles ou sans sortie audio : refus explicite sans commande moteur.
+
+**Résultat attendu** : enchaînement propre sans coupure ni allocation dans le callback, état/journal cohérents, réglages restaurés. **Statut : non exécuté manuellement ; tests unitaires du cœur et de l'exécuteur à compléter localement.**
+
+### MT-AUTODJ-02 — Sélection Smart, double/half-time et anti-répétition
+
+**Prérequis** : crate avec plusieurs pistes de BPM, tonalités Camelot, énergies et dates d'ajout différentes ; historique récent contenant une piste jouée il y a moins de 45 min.
+
+1. Choisir `Choix automatique` avec poids par défaut, lancer puis laisser l'Auto-DJ enchaîner au moins quatre morceaux.
+2. Vérifier dans le panneau le score, le delta BPM, la compatibilité de clé et la raison de chaque sélection ; contrôler que la piste récente n'est pas rejouée avant `min_repeat_minutes`.
+3. Régler `anti_repeat_count` et `min_repeat_minutes`, activer/désactiver `allow_loop` : vérifier les cascades de repli 1 à 4, l'absence de répétition immédiate et le comportement en fin de file.
+4. Tester des candidats à 70/140/280 BPM : vérifier la normalisation double/half-time et un choix déterministe (même graine/configuration, même résultat).
+
+**Résultat attendu** : sélections cohérentes et reproductibles, aucune répétition interdite. **Statut : non exécuté manuellement ; tests unitaires de sélection et test d'intégration SQLite locaux.**
+
+### MT-AUTODJ-03 — Transitions Auto : Fade, Cut, TempoMatch et échange de basses
+
+**Prérequis** : paires de morceaux avec BPM/beatgrids compatibles ou incompatibles, morceaux courts (< 15 s) et morceaux calmes/énergiques.
+
+1. En politique `Auto`, vérifier que BPM + beatgrids compatibles donnent `TempoMatch` avec sync, que l'absence d'analyse ou un écart > 6 demi-tons donne `Fade`, et que durée min < 15 s ou fin de piste donne `Cut`.
+2. Vérifier la durée quantifiée sur mesures (4 temps), l'entrée calée sur beatgrid/hot cues et l'absence d'échange de basses si analyse entrante absente, durée < 2 s ou morceau trop court.
+3. Pendant un `Fade` ou `TempoMatch` ≥ 2 s avec analyse disponible, vérifier les rampes de basses (deck sortant puis entrant) et le fondu au crossfader ; à la fin, vérifier l'arrêt du sortant et la bascule du courant.
+4. Forcer chaque politique fixe (`Fondu`, `Coupe`, `TempoMatch`) : vérifier `TempoMatch` dégradé en fondu si BPM manquant, et comportements `Cut`/`Fade` sans démarrage du deck sortant.
+
+**Résultat attendu** : mode, durée, points d'entrée/sortie et échange de basses conformes au tableau §4.2 ; aucune coupure sèche. **Statut : non exécuté à l'écoute ; tests unitaires de planification locaux.**
+
+### MT-AUTODJ-04 — Préchargement, hot cues, beatgrid et durée maximale
+
+**Prérequis** : morceau courant long (> 6 min) avec hot cue de sortie (`outro`/`mix out`/`fin`) ou beatgrid, morceau suivant analysé, `max_track_seconds` configuré.
+
+1. Lancer l'Auto-DJ et vérifier que le morceau suivant est chargé sur le deck inactif avant le début du fondu, sans perturber la lecture courante.
+2. Vérifier que la sortie respecte le hot cue de sortie sinon `max_track_seconds - fade` (borné à la durée réelle), avec repli sur la durée si durée inconnue.
+3. Vérifier que le seek d'entrée du morceau suivant est acquitté (`PlaybackControl`) et que le fondu démarre au bon repère ; tester un fichier suivant supprimé/illisible : préchargement abandonné, nouveau candidat ou erreur, sans arrêter le courant.
+4. Configurer `max_track_seconds` à 300 s et un morceau de 10 min : vérifier la sortie au plus près de la borne sans dépasser la fin du morceau.
+
+**Résultat attendu** : préchargement effectif, points d'entrée/sortie calés, aucune interruption du morceau courant. **Statut : non exécuté sur audio réel ; tests unitaires de planification locaux.**
+
+### MT-AUTODJ-05 — Pause, reprise, prise de main manuelle et reprise Auto-DJ
+
+**Prérequis** : Auto-DJ en cours de lecture sur A/B, clavier focus sur la fenêtre et contrôles MIDI/UI accessibles.
+
+1. Cliquer `Pause` (ou `Maj+Échap`) : vérifier l'arrêt des decks A/B, l'état `Pause`, le gel du compte à rebours et l'absence de toute nouvelle commande Auto-DJ.
+2. Attendre quelques secondes puis `Reprendre` : vérifier la reprise du deck actif, la conservation de la phase/position et le décalage des échéances de session.
+3. Cliquer `Prendre la main` (ou `Échap`) puis modifier manuellement crossfader/volume/pitch pendant un fondu : vérifier le passage immédiat en `Reprise manuelle` (< 50 ms), la restauration des réglages mémorisés et l'arrêt de toute écriture Auto-DJ.
+4. Réarmer l'Auto-DJ par `Reprendre`/`Démarrer` après takeover et vérifier la reprise sur l'état courant.
+
+**Résultat attendu** : reprise manuelle immédiate et sans lutte, reprise Auto-DJ explicite. **Statut : non exécuté manuellement ; tests unitaires de machine à états locaux.**
+
+### MT-AUTODJ-06 — Fondu d'urgence, fin de set et erreurs
+
+**Prérequis** : Auto-DJ actif, durée cible de set configurée (30/60 min), scénario d'erreur de chargement ou de sortie.
+
+1. Pendant une transition, déclencher `Fondu d'urgence` (ou `F9`) : vérifier la rampe de 1,5 s des volumes vers 0, puis `Stop` A/B et retour `Inactif`, sans clic ni pic au-delà du limiteur.
+2. Atteindre la durée cible : vérifier que le morceau courant n'est pas coupé en plein milieu, puis fondu de sortie et `Inactif`.
+3. Provoquer/observer une fin de file sans boucle : `Arrêter` propre avec fondu ; avec `allow_loop`, vérifier le rebouclage en sautant les derniers morceaux selon `anti_repeat_count`.
+4. Tester un échec répété de chargement (`max_load_attempts`) : état `Erreur` explicite, boutons `Réessayer`/`Arrêter`, puis vérifier que `Réessayer` repart du début de file et que `Fondu d'urgence` reste disponible.
+
+**Résultat attendu** : sécurité sonore et sortie propre dans tous les cas, erreurs récupérables. **Statut : non exécuté manuellement ; tests unitaires d'urgence/erreurs locaux.**
+
+### MT-AUTODJ-07 — Fichiers illisibles, supprimés ou file épuisée
+
+**Prérequis** : file de 3–4 pistes importées, dont une à supprimer/renommer avant et pendant la session, et une corrompue.
+
+1. Au démarrage, retirer un fichier d'une crate/playlist : vérifier la notice d'indisponibilité, l'exclusion de la piste et le refus si moins de deux pistes lisibles restent.
+2. Pendant la lecture, supprimer le fichier du prochain morceau ou simuler un décodeur en échec : vérifier le saut vers le candidat suivant, l'historique non pollué et la continuité du morceau courant.
+3. Épuiser la file avec `allow_loop = false` : vérifier le fondu de sortie et `Inactif` ; avec `allow_loop = true`, vérifier le rebouclage et l'anti-répétition.
+4. Vérifier que chaque saut/échec est visible dans le journal (5 dernières décisions) et les statistiques de session.
+
+**Résultat attendu** : résilience aux fichiers manquants/illisibles, file cohérente et journalisée. **Statut : non exécuté manuellement ; tests de persistance/résolution locaux.**
+
+### MT-AUTODJ-08 — Synchronisation tempo/phase et repli en cas d'échec
+
+**Prérequis** : deux morceaux avec beatgrids et BPM proches (TempoMatch possible), puis un cas avec écart de phase important ou underrun simulé.
+
+1. Lancer une transition `TempoMatch` : vérifier l'activation `SetSyncMode`, le calage pitch/phase, l'erreur de phase en ms et l'absence de dérive audible sur toute la durée du fondu.
+2. Configurer un timeout de sync très court ou un beatgrid incohérent : vérifier le message de repli et le passage automatique en `Fade` si le verrouillage échoue.
+3. Provoquer/coupler un arrêt du deck entrant ou un underrun pendant le fondu : vérifier l'abandon de transition avec rampe de retour vers le sortant ≤ 300 ms, puis fondu d'urgence si nécessaire.
+4. Vérifier qu'aucune commande de sync ne reste active après la transition et que la sync manuelle mémorisée est restaurée à l'arrêt.
+
+**Résultat attendu** : synchronisation stable ou repli propre, aucun blocage de l'audio. **Statut : non exécuté sur audio réel ; tests unitaires de machine à états locaux.**
+
+### MT-AUTODJ-09 — Persistance des réglages, redémarrage et résilience SQLite
+
+**Prérequis** : application lancée, base SQLite locale accessible, au moins deux pistes ; sauvegarde préalable éventuelle.
+
+1. Configurer source crate/playlist, mode Smart, politique `Auto`/fixe, fondu, quantification, boucle, durée cible et poids ; vérifier l'écriture dans `settings` (`auto_dj.config.v1` et `auto_dj.queue.v1`) et relancer l'application : la configuration et la file sont restaurées avec le même curseur.
+2. Modifier puis rouvrir la file et vérifier que les identifiants inconnus/SQLite corrompu retombent proprement sur les valeurs par défaut sans panique.
+3. Vérifier que la sauvegarde portable `seamless-backup` n'inclut pas de secrets et que les réglages/pistes restent cohérents après restauration.
+4. Tester uit changement de thème/OS pendant l'Auto-DJ : le panneau reste lisible en clair/sombre, les notices et l'état sont à jour.
+
+**Résultat attendu** : persistance fiable et tolérante aux états corrompus. **Statut : non exécuté manuellement ; tests d'intégration SQLite locaux.**
+
+### MT-AUTODJ-10 — Session longue en conditions club réelles
+
+**Prérequis** : machine club, sortie audio réelle, interface DJ/MIDI éventuelle, 30 morceaux variés (courts, longs, calmes, énergiques, hot cues/beatgrids partiels), écoute casque/monitoring et chronomètre.
+
+1. Lancer un set Auto-DJ de 30 min avec transitions `Auto`, puis un second de 10 min avec prises master/enregistrement actifs : vérifier 0 xrun/underrun/drop, absence de dérive mémoire, CPU raisonnable et UI à 60 FPS.
+2. Contrôler à l'écoute les enchaînements, l'échange de basses, les points de mix et la stabilité de la sync ; vérifier que le limiteur brickwall master reste le dernier étage et que le master ne dépasse pas -0,3 dBFS (oscilloscope/analyseur).
+3. Interrompre volontairement par `Prendre la main`, `Pause`, `Fondu d'urgence` à plusieurs moments des transitions : mesurer la réactivité (< 50 ms pour takeover), la restauration des réglages et l'absence de clic.
+4. Remplir le tableau de mesures de `docs/phase-7-todo.md` pour cette session Auto-DJ et noter les limites (pas de garantie set sans surveillance, cf. §8).
+
+**Résultat attendu** : session club longue stable, mesurée et prise en main immédiate. **Statut : non exécuté ; nécessite matériel/écoute réels — validations restant `[ ]`.**

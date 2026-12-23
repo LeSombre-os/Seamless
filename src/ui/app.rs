@@ -14,6 +14,7 @@ use super::backup::{default_backup_path, SettingsBackup};
 use super::phase6::Phase6Ui;
 use super::preferences::{default_preferences_path, UiPreferences, ViewMode};
 
+use super::auto_dj::{AutoDjDetails, AutoDjHost, AutoDjRuntime};
 use crate::analysis::{bpm_from_taps, AnalysisResult, BeatGrid};
 use crate::audio::backend::{self, AudioOutput, BackendKind};
 use crate::audio::decode::{analyze_file, spawn_decoder_controlled, DecoderHandle};
@@ -35,6 +36,10 @@ use crate::diagnostics::{AudioSnapshot, CounterKind, DiagnosticsMonitor};
 use crate::dsp::effects::EffectKind;
 use crate::dsp::{CrossfaderCurve, EqBand};
 use crate::dvs::{DvsDecoder, DvsPosition, TimecodeFormat, TimecodeGenerator};
+use crate::library::auto_dj::{
+    resolve_queue_source, AutoDjCommand, AutoDjConfig, AutoDjEvent, AutoDjQueue, AutoDjStatus,
+    PlaybackObservation, QueueSource, SelectionMode, TransitionPolicy,
+};
 use crate::library::automix::{plan_automix, TransitionMode};
 use crate::library::background::{BackgroundImporter, ImportUpdate};
 use crate::library::youtube::YOUTUBE_MUSIC_TERMS_WARNING;
@@ -312,6 +317,10 @@ pub(crate) struct SeamlessApp {
     backup_replace_confirm: bool,
     settings_status: String,
     settings_status_is_error: bool,
+    auto_dj: Option<AutoDjRuntime>,
+    auto_dj_config: AutoDjConfig,
+    auto_dj_clock: Instant,
+    auto_dj_status: String,
 }
 
 impl SeamlessApp {
@@ -368,6 +377,10 @@ impl SeamlessApp {
         let lua = LuaSandbox::new(50_000).ok();
         let backup_path = default_backup_path()
             .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let auto_dj_config = library
+            .as_ref()
+            .and_then(|library| AutoDjConfig::load(library).ok().flatten())
             .unwrap_or_default();
         let mut app = Self {
             engine,
@@ -450,6 +463,10 @@ impl SeamlessApp {
             backup_replace_confirm: false,
             settings_status: String::new(),
             settings_status_is_error: false,
+            auto_dj: None,
+            auto_dj_config,
+            auto_dj_clock: Instant::now(),
+            auto_dj_status: String::new(),
         };
         app.apply_stems_preferences();
         app.refresh_devices();
@@ -848,6 +865,17 @@ impl SeamlessApp {
             }
             if let Some(bpm) = track_bpm {
                 let _ = self.engine.set_track_info(message.deck, bpm);
+            }
+            if self.auto_dj.is_some() && track_bpm.is_some() {
+                let has_beatgrid = self
+                    .decks
+                    .get(message.deck)
+                    .is_some_and(|deck| deck.beatgrid.is_some());
+                self.auto_dj_send(AutoDjEvent::AnalysisReady {
+                    deck: message.deck,
+                    bpm: track_bpm.flatten(),
+                    has_beatgrid,
+                });
             }
         }
     }
@@ -3182,6 +3210,9 @@ impl SeamlessApp {
             egui::CollapsingHeader::new("Contrôleurs (MIDI/HID, Lua, DVS)")
                 .default_open(false)
                 .show(ui, |ui| self.controllers_panel(ui));
+            egui::CollapsingHeader::new("Auto-DJ")
+                .default_open(false)
+                .show(ui, |ui| self.auto_dj_panel(ui));
             #[cfg(feature = "phase6")]
             {
                 egui::CollapsingHeader::new("Phase 6 — Enregistrement, Diffusion, Vidéo, Karaoké")
@@ -3388,6 +3419,593 @@ impl SeamlessApp {
     }
 }
 
+impl AutoDjHost for SeamlessApp {
+    fn now_ms(&self) -> u64 {
+        self.auto_dj_clock.elapsed().as_millis() as u64
+    }
+
+    fn observe(&self) -> PlaybackObservation {
+        let mut position_frames = [0u64; 2];
+        let mut audible_frames = [0u64; 2];
+        let mut playing = [false; 2];
+        let mut current_rate = [1.0f32; 2];
+        let mut deck_volumes = [1.0f32; 2];
+        let mut eq_low_db = [0.0f32; 2];
+        let mut pitch_semitones = [0.0f32; 2];
+        let mut sync = [false; 2];
+        let mut deck_underruns = [0u64; 2];
+        for index in 0..2 {
+            let deck = &self.decks[index];
+            position_frames[index] = deck.control.position_frames();
+            audible_frames[index] = deck.control.audible_position_frames();
+            playing[index] = self.engine.deck_playing(index);
+            current_rate[index] = deck.control.current_rate();
+            deck_volumes[index] = self.engine.deck_volume(index);
+            eq_low_db[index] = self.engine.eq_gain_db(index, EqBand::Low);
+            pitch_semitones[index] = deck.pitch;
+            sync[index] = deck.sync;
+            deck_underruns[index] = self.engine.deck_underruns(index);
+        }
+        let active_deck = self
+            .auto_dj
+            .as_ref()
+            .and_then(|runtime| runtime.machine.now_playing.as_ref().map(|now| now.deck))
+            .unwrap_or(0);
+        PlaybackObservation {
+            now_ms: self.now_ms(),
+            active_deck,
+            position_frames,
+            audible_frames,
+            playing,
+            current_rate,
+            xruns: self.engine.xruns(),
+            deck_underruns,
+            buffer_frames: 256,
+            sample_rate: self.sample_rate,
+            crossfader: self.engine.crossfader(),
+            curve: self.engine.curve(),
+            deck_volumes,
+            eq_low_db,
+            pitch_semitones,
+            sync,
+            sync_master: self.sync_master,
+            output_active: self.output.is_some(),
+        }
+    }
+
+    fn load_track(
+        &mut self,
+        deck: usize,
+        _track_id: i64,
+        path: &str,
+        entry_seconds: f64,
+        start_paused: bool,
+    ) -> Result<(), String> {
+        if self.output.is_none() {
+            return Err("sortie audio inactive".to_string());
+        }
+        let path_buf = PathBuf::from(path);
+        self.load_deck(deck, path_buf.clone());
+        if self.decks[deck].decoder.is_none()
+            || self.decks[deck].path.as_deref() != Some(path_buf.as_path())
+        {
+            return Err(self.decks[deck]
+                .error
+                .clone()
+                .unwrap_or_else(|| "chargement impossible".to_string()));
+        }
+        self.decks[deck].control.set_braking(false);
+        self.decks[deck].control.set_seek_handshake(true);
+        let frames = (entry_seconds.max(0.0) * f64::from(self.sample_rate)).round() as u64;
+        if frames > 0 {
+            self.decks[deck].control.request_seek(frames);
+        }
+        if start_paused {
+            self.engine.pause(deck).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn apply_command(&mut self, command: &AutoDjCommand) -> Result<(), String> {
+        match command {
+            AutoDjCommand::Play { deck } => {
+                self.decks[*deck].control.set_braking(false);
+                self.engine.play(*deck).map_err(|error| error.to_string())
+            }
+            AutoDjCommand::Pause { deck } => {
+                self.engine.pause(*deck).map_err(|error| error.to_string())
+            }
+            AutoDjCommand::Stop { deck } => {
+                self.decks[*deck].control.set_braking(false);
+                self.engine.stop(*deck).map_err(|error| error.to_string())
+            }
+            AutoDjCommand::Seek { deck, frames } => {
+                self.decks[*deck].control.request_seek(*frames);
+                Ok(())
+            }
+            AutoDjCommand::SetCrossfader(value) => {
+                self.engine.set_crossfader(*value);
+                Ok(())
+            }
+            AutoDjCommand::SetCurve(curve) => {
+                self.engine.set_curve(*curve);
+                Ok(())
+            }
+            AutoDjCommand::SetDeckVolume { deck, volume } => {
+                self.engine.set_deck_volume(*deck, *volume);
+                Ok(())
+            }
+            AutoDjCommand::SetEqLowDb { deck, db } => {
+                self.engine.set_eq_gain_db(*deck, EqBand::Low, *db);
+                self.decks[*deck].eq_db[0] = *db;
+                Ok(())
+            }
+            AutoDjCommand::SetPitchSemitones { deck, semitones } => {
+                self.decks[*deck].pitch = *semitones;
+                self.decks[*deck].control.set_pitch_semitones(*semitones);
+                Ok(())
+            }
+            AutoDjCommand::SetSyncMode { sync, master } => {
+                for (index, deck) in self.decks.iter_mut().enumerate() {
+                    if index < 2 {
+                        deck.sync = sync[index];
+                        if !sync[index] {
+                            deck.control.set_sync_correction(0.0);
+                        }
+                    }
+                }
+                self.sync_master = *master;
+                self.engine
+                    .set_sync(*sync, *master)
+                    .map_err(|error| error.to_string())
+            }
+            AutoDjCommand::RestoreManual(saved) => {
+                self.engine.set_crossfader(saved.crossfader);
+                self.engine.set_curve(saved.curve);
+                for (index, deck) in self.decks.iter_mut().enumerate().take(2) {
+                    deck.pitch = saved.pitch_semitones[index];
+                    deck.sync = saved.sync[index];
+                    deck.eq_db[0] = saved.eq_low_db[index];
+                    deck.control
+                        .set_pitch_semitones(saved.pitch_semitones[index]);
+                    deck.control.set_sync_correction(0.0);
+                    self.engine
+                        .set_deck_volume(index, saved.deck_volumes[index]);
+                    self.engine
+                        .set_eq_gain_db(index, EqBand::Low, saved.eq_low_db[index]);
+                }
+                self.sync_master = saved.sync_master;
+                self.engine
+                    .set_sync(saved.sync, saved.sync_master)
+                    .map_err(|error| error.to_string())
+            }
+            AutoDjCommand::RecordHistory { track_id, deck } => {
+                if let Some(library) = self.library.as_mut() {
+                    let _ = library.record_history(*track_id, *deck as i64);
+                }
+                Ok(())
+            }
+            AutoDjCommand::EmergencyFade { .. } => Ok(()),
+            AutoDjCommand::Load { .. }
+            | AutoDjCommand::RequestSelection(_)
+            | AutoDjCommand::Notify(_) => Ok(()),
+        }
+    }
+
+    fn track_details(&self, deck: usize, _track_id: i64) -> Option<AutoDjDetails> {
+        let deck = self.decks.get(deck)?;
+        deck.decoder.as_ref()?;
+        Some(AutoDjDetails {
+            bpm: deck.effective_bpm(),
+            beatgrid: deck.beatgrid.clone(),
+            hot_cues: deck.cues.clone(),
+        })
+    }
+}
+
+fn auto_dj_mode_label(mode: TransitionMode) -> &'static str {
+    match mode {
+        TransitionMode::Fade => "Fondu",
+        TransitionMode::Cut => "Coupe",
+        TransitionMode::TempoMatch => "Tempo match",
+    }
+}
+
+fn auto_dj_source_label(
+    source: &QueueSource,
+    crates: &[(i64, String)],
+    playlists: &[(i64, String)],
+) -> String {
+    match source {
+        QueueSource::Queue(ids) => format!("Bibliothèque ({} pistes)", ids.len()),
+        QueueSource::Crate(id) => crates
+            .iter()
+            .find(|(candidate, _)| candidate == id)
+            .map(|(_, name)| format!("Crate — {name}"))
+            .unwrap_or_else(|| format!("Crate #{id}")),
+        QueueSource::Playlist(id) => playlists
+            .iter()
+            .find(|(candidate, _)| candidate == id)
+            .map(|(_, name)| format!("Playlist — {name}"))
+            .unwrap_or_else(|| format!("Playlist #{id}")),
+        QueueSource::History { limit } => format!("Historique récent ({limit})"),
+    }
+}
+
+impl SeamlessApp {
+    fn auto_dj_save_config(&mut self) {
+        let mut error = None;
+        if let Some(library) = self.library.as_mut() {
+            if let Err(err) = self.auto_dj_config.save(library) {
+                error = Some(err.to_string());
+            }
+        }
+        if let Some(error) = error {
+            self.auto_dj_status = format!("Auto-DJ : sauvegarde config impossible : {error}");
+        }
+    }
+
+    fn auto_dj_persist(&mut self) {
+        let mut error = None;
+        if let Some(library) = self.library.as_mut() {
+            if let Err(err) = self.auto_dj_config.save(library) {
+                error = Some(err.to_string());
+            }
+            if let Some(runtime) = self.auto_dj.as_ref() {
+                if let Err(err) = runtime.machine.queue.save(library) {
+                    error = Some(err.to_string());
+                }
+            }
+        }
+        if let Some(error) = error {
+            self.auto_dj_status = format!("Auto-DJ : sauvegarde impossible : {error}");
+        }
+    }
+
+    fn auto_dj_send(&mut self, event: AutoDjEvent) {
+        let Some(mut runtime) = self.auto_dj.take() else {
+            return;
+        };
+        runtime.send(self, event);
+        let errors = runtime.take_errors();
+        if let Some(error) = errors.last() {
+            self.auto_dj_status = format!("Auto-DJ : {error}");
+            self.status = self.auto_dj_status.clone();
+        } else if let Some(notice) = &runtime.last_notice {
+            self.auto_dj_status = notice.clone();
+        }
+        self.auto_dj = Some(runtime);
+    }
+
+    fn auto_dj_tick(&mut self) {
+        let Some(mut runtime) = self.auto_dj.take() else {
+            return;
+        };
+        runtime.tick(self);
+        let errors = runtime.take_errors();
+        if let Some(error) = errors.last() {
+            self.auto_dj_status = format!("Auto-DJ : {error}");
+        }
+        self.auto_dj = Some(runtime);
+    }
+
+    fn auto_dj_start(&mut self) {
+        self.auto_dj_config.sanitize();
+        let source = self.auto_dj_config.source.clone();
+        let resolved = match self.library.as_ref() {
+            Some(library) => {
+                resolve_queue_source(library, &source).map_err(|error| error.to_string())
+            }
+            None => Err("base SQLite indisponible".to_string()),
+        };
+        match resolved {
+            Ok((entries, notices)) => {
+                if entries.len() < 2 {
+                    self.auto_dj_status =
+                        "Auto-DJ : au moins 2 pistes lisibles sont nécessaires".to_string();
+                    return;
+                }
+                if let Some(notice) = notices.last() {
+                    self.auto_dj_status = format!("Auto-DJ : {notice}");
+                }
+                let queue = AutoDjQueue::from_entries(source, entries);
+                self.auto_dj = Some(AutoDjRuntime::new(self.auto_dj_config.clone(), queue));
+                self.auto_dj_save_config();
+                self.auto_dj_send(AutoDjEvent::Start);
+            }
+            Err(error) => {
+                self.auto_dj_status = format!("Auto-DJ : {error}");
+            }
+        }
+    }
+
+    fn auto_dj_panel(&mut self, ui: &mut egui::Ui) {
+        let snapshot: Option<AutoDjStatus> = self.auto_dj.as_ref().map(|runtime| runtime.status());
+        let crates: Vec<(i64, String)> = self
+            .library_crates
+            .iter()
+            .map(|krate| (krate.id, krate.name.clone()))
+            .collect();
+        let playlists: Vec<(i64, String)> = self
+            .library_playlists
+            .iter()
+            .map(|playlist| (playlist.id, playlist.name.clone()))
+            .collect();
+        let library_ids: Vec<i64> = self.library_tracks.iter().map(|track| track.id).collect();
+
+        let mut request: Option<AutoDjEvent> = None;
+        let mut start_clicked = false;
+        let mut stop_clicked = false;
+        let mut config_changed = false;
+
+        egui::Grid::new("auto-dj-grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Source");
+                let selected =
+                    auto_dj_source_label(&self.auto_dj_config.source, &crates, &playlists);
+                egui::ComboBox::from_id_salt("auto-dj-source")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.auto_dj_config.source,
+                            QueueSource::Queue(library_ids.clone()),
+                            "Bibliothèque",
+                        );
+                        for (id, name) in &crates {
+                            ui.selectable_value(
+                                &mut self.auto_dj_config.source,
+                                QueueSource::Crate(*id),
+                                format!("Crate — {name}"),
+                            );
+                        }
+                        for (id, name) in &playlists {
+                            ui.selectable_value(
+                                &mut self.auto_dj_config.source,
+                                QueueSource::Playlist(*id),
+                                format!("Playlist — {name}"),
+                            );
+                        }
+                        ui.selectable_value(
+                            &mut self.auto_dj_config.source,
+                            QueueSource::History { limit: 20 },
+                            "Historique récent",
+                        );
+                    });
+                ui.end_row();
+
+                ui.label("Sélection");
+                egui::ComboBox::from_id_salt("auto-dj-selection")
+                    .selected_text(match self.auto_dj_config.selection {
+                        SelectionMode::Sequential => "Ordre de la file",
+                        SelectionMode::Smart => "Choix automatique",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.auto_dj_config.selection,
+                            SelectionMode::Sequential,
+                            "Ordre de la file",
+                        );
+                        ui.selectable_value(
+                            &mut self.auto_dj_config.selection,
+                            SelectionMode::Smart,
+                            "Choix automatique",
+                        );
+                    });
+                ui.end_row();
+
+                ui.label("Transition");
+                let mut policy = match self.auto_dj_config.transition_policy {
+                    TransitionPolicy::Auto => 0u8,
+                    TransitionPolicy::Fixed(TransitionMode::Fade) => 1,
+                    TransitionPolicy::Fixed(TransitionMode::Cut) => 2,
+                    TransitionPolicy::Fixed(TransitionMode::TempoMatch) => 3,
+                };
+                let previous_policy = policy;
+                egui::ComboBox::from_id_salt("auto-dj-policy")
+                    .selected_text(match policy {
+                        0 => "Auto",
+                        1 => "Fondu",
+                        2 => "Coupe",
+                        _ => "Tempo match",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut policy, 0, "Auto");
+                        ui.selectable_value(&mut policy, 1, "Fondu");
+                        ui.selectable_value(&mut policy, 2, "Coupe");
+                        ui.selectable_value(&mut policy, 3, "Tempo match");
+                    });
+                if policy != previous_policy {
+                    self.auto_dj_config.transition_policy = match policy {
+                        0 => TransitionPolicy::Auto,
+                        1 => TransitionPolicy::Fixed(TransitionMode::Fade),
+                        2 => TransitionPolicy::Fixed(TransitionMode::Cut),
+                        _ => TransitionPolicy::Fixed(TransitionMode::TempoMatch),
+                    };
+                    config_changed = true;
+                }
+                ui.end_row();
+
+                ui.label("Durée de fondu");
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.auto_dj_config.fade_seconds, 1.0..=12.0)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    config_changed = true;
+                }
+                ui.end_row();
+            });
+
+        if ui
+            .checkbox(
+                &mut self.auto_dj_config.allow_loop,
+                "Boucler en fin de file",
+            )
+            .changed()
+        {
+            config_changed = true;
+        }
+        if ui
+            .checkbox(
+                &mut self.auto_dj_config.quantize_fade_to_bars,
+                "Quantifier les fondus sur les mesures",
+            )
+            .changed()
+        {
+            config_changed = true;
+        }
+
+        let phase = snapshot.as_ref().map(|status| status.phase.clone());
+        ui.horizontal(|ui| match phase {
+            None => {
+                if ui.button("Démarrer l'Auto-DJ").clicked() {
+                    start_clicked = true;
+                }
+            }
+            Some(crate::library::auto_dj::AutoDjPhase::Idle) => {
+                if ui.button("Démarrer l'Auto-DJ").clicked() {
+                    start_clicked = true;
+                }
+            }
+            Some(crate::library::auto_dj::AutoDjPhase::Error) => {
+                if ui.button("Réessayer").clicked() {
+                    request = Some(AutoDjEvent::Retry);
+                }
+                if ui.button("Arrêter").clicked() {
+                    request = Some(AutoDjEvent::Stop);
+                    stop_clicked = true;
+                }
+            }
+            Some(crate::library::auto_dj::AutoDjPhase::Takeover) => {
+                if ui.button("Reprendre l'Auto-DJ").clicked() {
+                    request = Some(AutoDjEvent::UserResume);
+                }
+                if ui.button("Arrêter").clicked() {
+                    request = Some(AutoDjEvent::Stop);
+                    stop_clicked = true;
+                }
+            }
+            Some(crate::library::auto_dj::AutoDjPhase::Paused) => {
+                if ui.button("Reprendre").clicked() {
+                    request = Some(AutoDjEvent::UserResume);
+                }
+                if ui.button("Prendre la main").clicked() {
+                    request = Some(AutoDjEvent::UserTakeover);
+                }
+                if ui.button("Arrêter").clicked() {
+                    request = Some(AutoDjEvent::Stop);
+                    stop_clicked = true;
+                }
+            }
+            Some(_) => {
+                if ui.button("Pause").clicked() {
+                    request = Some(AutoDjEvent::UserPause);
+                }
+                if ui.button("Prendre la main").clicked() {
+                    request = Some(AutoDjEvent::UserTakeover);
+                }
+                if ui.button("Fondu d'urgence").clicked() {
+                    request = Some(AutoDjEvent::EmergencyFade);
+                }
+                if ui.button("Arrêter").clicked() {
+                    request = Some(AutoDjEvent::Stop);
+                    stop_clicked = true;
+                }
+            }
+        });
+
+        if !self.auto_dj_status.is_empty() {
+            ui.label(egui::RichText::new(&self.auto_dj_status).small());
+        }
+        if let Some(status) = &snapshot {
+            ui.separator();
+            ui.label(format!("Phase : {}", status.phase.label()));
+            if let Some(current) = &status.current {
+                ui.label(format!(
+                    "En cours : {} — {} (deck {}{})",
+                    current.title,
+                    current.artist,
+                    current.deck + 1,
+                    current
+                        .bpm
+                        .map(|bpm| format!(", {bpm:.1} BPM"))
+                        .unwrap_or_default()
+                ));
+            }
+            if let Some(next) = &status.next {
+                let mut detail = format!("Suivant : {} — {}", next.title, next.artist);
+                if let Some(transition) = &next.transition {
+                    detail.push_str(&format!(
+                        " [{} ~{:.1} s{}]",
+                        auto_dj_mode_label(transition.mode),
+                        transition.duration_seconds,
+                        if transition.requires_sync {
+                            ", sync"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                ui.label(detail);
+            }
+            if let Some(transition) = &status.transition {
+                ui.label(format!(
+                    "Transition {} : {:.0} %",
+                    auto_dj_mode_label(transition.mode),
+                    transition.progress * 100.0
+                ));
+            }
+            ui.label(format!(
+                "File : {} piste(s), curseur {}{}",
+                status.queue_len,
+                status.queue_cursor,
+                status
+                    .ms_until_transition
+                    .map(|ms| format!(", transition dans {:.1} s", ms as f64 / 1000.0))
+                    .unwrap_or_default()
+            ));
+            if let Some(error) = &status.last_error {
+                ui.colored_label(ui.visuals().error_fg_color, format!("Erreur : {error}"));
+            }
+            ui.label(format!(
+                "Séance : {} morceaux, {} transitions, {} sauts, {} reprises, {} fondus d'urgence",
+                status.stats.tracks_started,
+                status.stats.transitions_completed,
+                status.stats.tracks_skipped,
+                status.stats.takeovers,
+                status.stats.emergency_fades
+            ));
+            if !status.journal.is_empty() {
+                ui.label("Journal Auto-DJ :");
+                for notice in status.journal.iter().rev().take(5) {
+                    ui.label(egui::RichText::new(format!("• {notice}")).small());
+                }
+            }
+        }
+
+        if config_changed {
+            self.auto_dj_config.sanitize();
+            self.auto_dj_save_config();
+            if self.auto_dj.is_some() {
+                self.auto_dj_send(AutoDjEvent::ConfigUpdated(self.auto_dj_config.clone()));
+            }
+        }
+        if start_clicked {
+            self.auto_dj_start();
+        }
+        if let Some(event) = request {
+            self.auto_dj_send(event);
+            if stop_clicked {
+                self.auto_dj_persist();
+            }
+        }
+    }
+}
+
 impl eframe::App for SeamlessApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.ctx().request_repaint();
@@ -3443,6 +4061,7 @@ impl eframe::App for SeamlessApp {
         if start_requested {
             self.start_audio();
         }
+        self.auto_dj_tick();
         self.sync_preferences();
 
         self.frames += 1;

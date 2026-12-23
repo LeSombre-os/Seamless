@@ -1,6 +1,7 @@
 //! Bibliothèque persistante : schéma SQLite versionné, migrations, hot cues,
 //! import, collections, aide à la sélection, automix et YouTube Music.
 
+pub mod auto_dj;
 pub mod automix;
 pub mod background;
 pub mod backup;
@@ -917,6 +918,26 @@ impl Library {
         Ok(entries)
     }
 
+    /// Lit un réglage texte par clé dans la table `settings`.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, LibraryError> {
+        Ok(self
+            .connection
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Écrit ou remplace un réglage texte (upsert) dans la table `settings`.
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), LibraryError> {
+        self.connection.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     /// Enregistre la pochette d'une piste.
     pub fn save_cover(
         &mut self,
@@ -1157,6 +1178,35 @@ mod tests {
         }
         library.migrate().expect("migration idempotente");
         assert_eq!(library.schema_version().expect("version"), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn settings_get_set_upsert() {
+        let mut library = Library::open_in_memory().expect("base mémoire");
+        assert_eq!(
+            library.get_setting("auto_dj.config.v1").expect("absent"),
+            None
+        );
+        library
+            .set_setting("auto_dj.config.v1", "{\"v\":1}")
+            .expect("écriture");
+        assert_eq!(
+            library
+                .get_setting("auto_dj.config.v1")
+                .expect("lecture")
+                .as_deref(),
+            Some("{\"v\":1}")
+        );
+        library
+            .set_setting("auto_dj.config.v1", "{\"v\":2}")
+            .expect("mise à jour");
+        assert_eq!(
+            library
+                .get_setting("auto_dj.config.v1")
+                .expect("relecture")
+                .as_deref(),
+            Some("{\"v\":2}")
+        );
     }
 
     #[test]

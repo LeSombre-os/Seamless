@@ -1,6 +1,7 @@
 //! Interface egui/eframe et thème visuel « pupitre de nuit ».
 
 mod app;
+mod auto_dj;
 mod backup;
 #[cfg(feature = "phase6")]
 mod phase6;

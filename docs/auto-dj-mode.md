@@ -1,6 +1,6 @@
-# Mode DJ automatique (« Auto-DJ ») — Conception
+# Mode DJ automatique (« Auto-DJ ») — Conception et implémentation
 
-**Statut :** proposition de conception, aucun code implémenté.
+**Statut :** implémenté localement et couvert par tests automatisés (cœur `src/library/auto_dj.rs`, exécuteur `src/ui/auto_dj.rs`, intégration `src/ui/app.rs`, persistance SQLite, 42 tests verts) ; validations matérielles, écoute réelle et session club de 30 minutes restant `[ ]`.
 **Périmètre :** branche `V2`, feature par défaut `app` (audio + UI + bibliothèque + phase 6).
 **Contraintes :** aucune nouvelle dépendance externe, aucun changement du callback audio, limiteur brickwall master toujours dernier étage, documentation et identifiants conformes à `AGENTS.md`.
 
